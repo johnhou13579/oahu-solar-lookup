@@ -131,7 +131,7 @@ def _own_apps(r) -> set[str] | None:
     return Q.linked_apps(r.property_key) if r.shared_parcel else None
 
 
-WORKERS = 6  # City permit pages fetched at once: fast, but gentle on the City's site
+WORKERS = 4  # City permit pages fetched at once: fast, but gentle on the City's site
 
 
 def _apply(r, permits_d: list[dict], url: str | None, at: str | None = None) -> None:
@@ -181,15 +181,13 @@ def _check(rows: pd.DataFrame, where=None):
     tmks = sorted({r.tmk for r in todo if r.tmk})  # condo units share one lot: fetch it once
     bar = (where or st).progress(0.0, text="Reading City permit descriptions…")
     got: dict[str, tuple[list[dict], str] | None] = {}
+    known = {t: g["url"] for t, g in K.get_many(tmks).items() if g.get("url")}  # re-check: skip the search
+    fresh = []
 
-    def fetch(tmk):  # always a fresh read; saved so the area needn't be checked again
-        permits, url = dpp.fetch_permits_by_tmk(tmk)
+    def fetch(tmk):  # always a fresh read of permits + current owners; saved so the area needn't be checked again
+        permits, url, owners = dpp.fetch_lot(tmk, known.get(tmk))
         permits_d = [p.__dict__ for p in permits]
-        try:
-            owners = dpp.fetch_owners(url)  # current owners, read now so the list shows them without waiting
-        except Exception:
-            owners = []
-        K.put(tmk, permits_d, url, owners)
+        fresh.append((tmk, permits_d, url, owners))
         return permits_d, url
 
     with ThreadPoolExecutor(WORKERS) as pool:
@@ -201,6 +199,7 @@ def _check(rows: pd.DataFrame, where=None):
                 got[futs[f]] = None
             bar.progress((i + 1) / len(tmks), text=f"Checked {i + 1} of {len(tmks)}")
     bar.empty()
+    K.put_many(fresh)
     if force & set(tmks):  # re-checked lots: drop the copies held in memory
         force -= set(tmks)
         _card.clear()
@@ -545,7 +544,7 @@ def _home_dict(r, has_dist: bool) -> dict:
         "spot": getattr(r, "spot", "lot"),
         "meta": _pitch(r, with_status=False) + (f" · {place}" if place else ""),
         "verdict": c["verdict"] if c else None,
-        **dict(zip(("owner", "owner_note"), Q.who(c, r.house, bool(r.shared_parcel)) if c else ("", ""))),
+        **dict(zip(("owner", "owner_note"), Q.who(c, r.house, bool(r.shared_parcel)) if c and s != "🔋" else ("", ""))),
         "dist": f"{r.dist:.2f} mi" if has_dist and pd.notna(getattr(r, "dist", None)) else "",
         "go": _maps_link(r),
         "city": (F.city_button(url) if url else

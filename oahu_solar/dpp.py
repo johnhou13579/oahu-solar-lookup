@@ -308,3 +308,61 @@ def clean_description(desc: str) -> str:
             break
         d = tail
     return d.strip(" ,") or "(no description)"
+
+
+# --- Fast path for area checks: the search form's field ids barely change, and both property tabs open without a
+# session, so one lot costs a search POST and then the permits + owners tabs fetched side by side.
+_FORM: tuple[float, dict] | None = None
+FORM_TTL = 600  # seconds a copy of the search form is reused
+
+
+def _search_form(fresh: bool = False) -> dict:
+    import time
+    global _FORM
+    if fresh or not _FORM or time.time() - _FORM[0] > FORM_TTL:
+        page, _ = _get(_opener(), SEARCH_URL)
+        pane, ids = _field_ids(page)
+        fn = re.search(r"PerformSearch_fn\(\)\s*\{.*?PosseSubmitLink\([^,]+,\s*(\d+),\s*(\d+)", page, flags=re.S)
+        funcdef, target = (fn.group(1), fn.group(2)) if fn else ("5", str(int(pane) - 1))
+        _FORM = (time.time(), {"pane": pane, "tmk_id": ids["TMK"], "funcdef": funcdef, "target": target,
+                               "dc": _hidden(page, "datachanges")})
+    return _FORM[1]
+
+
+def _tmk_url(tmk: str) -> str:
+    """City property page link for a TMK, via one search POST."""
+    for fresh in (False, True):  # a stale form copy reads as "not found": try once more with a fresh one
+        f = _search_form(fresh)
+        page, url = _post(_opener(), SEARCH_URL, {
+            "currentpaneid": f["pane"], "paneid": f["target"], "functiondef": f["funcdef"], "sortcolumns": "{}",
+            "datachanges": f"{f['dc']},('C','S0',{f['tmk_id']},'{tmk}'),('F','',0,0)", "comesfrom": "posse",
+            "changesxml": ""})
+        if "PosseObjectId=" in url:
+            return url
+        hits = sorted((m.group(1), _strip(row)) for row in re.findall(r"<tr class=\"possegrid\">(.*?)</tr>", page, flags=re.S)
+                      if (m := re.search(r"PosseObjectId=(\d+)", row)))
+        if hits:
+            hits.sort(key=lambda h: "NOT CURRENT" in h[1])  # current parcels first
+            return _object_url(hits[0][0])
+    raise DPPError(f"TMK {tmk} not found on DPP")
+
+
+def fetch_lot(tmk: str, url: str | None = None) -> tuple[list[DPPPermit], str, list[tuple[str, str]] | None]:
+    """(permits, property page link, current owners) for a TMK; pass a known link to skip the search.
+    Owners are only read when no permit mentions a battery (nobody knocks there), else None: the City's site
+    answers slowly under load, so every request saved speeds up an area check."""
+    tmk = re.sub(r"\D", "", str(tmk))[:8]
+    if len(tmk) != 8:
+        raise DPPError("needs an 8-digit TMK")
+    url = url or _tmk_url(tmk)
+    page, _ = _post(_opener(), url, PERMITS_TAB_FORM)
+    permits = parse_permit_table(page)
+    if not permits:  # nothing listed: double-check the slow way before calling it empty
+        permits, url = fetch_permits_by_tmk(tmk)
+    if any(p.mentions_battery for p in permits):
+        return permits, url, None
+    try:
+        own = fetch_owners(url)
+    except Exception:  # a name is a nice-to-have, never a reason to fail a battery check
+        own = []
+    return permits, url, own

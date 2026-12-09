@@ -85,7 +85,7 @@ def pull(force: bool = False) -> None:
                 back = (datetime.fromisoformat(newest) - timedelta(minutes=2)).isoformat()
                 q += "&checked_at=gte." + urllib.parse.quote(back)
             got = _api("GET", q) or []
-            _store([(g["tmk"], json.dumps(g["permits"]), g.get("url"), json.dumps(g.get("owners") or []),
+            _store([(g["tmk"], json.dumps(g["permits"]), g.get("url"), None if g.get("owners") is None else json.dumps(g["owners"]),
                      g["checked_at"]) for g in got])
             top = got[-1]["checked_at"] if got else newest
             if len(got) < 1000 or top == newest:
@@ -125,13 +125,20 @@ def owners(url: str) -> list[tuple[str, str]] | None:
     return [tuple(x) for x in json.loads(row[0])] if row else None
 
 
-def put(tmk: str, permits: list[dict], url: str, owners_: list[tuple[str, str]]) -> None:
+def put(tmk: str, permits: list[dict], url: str, owners_: list[tuple[str, str]] | None) -> None:
+    put_many([(tmk, permits, url, owners_)])
+
+
+def put_many(items: list[tuple[str, list[dict], str, list[tuple[str, str]] | None]]) -> None:
+    """Save lookups [(tmk, permits, url, owners)]: here at once, and to Supabase in one request."""
+    if not items:
+        return
     at = _now()
-    _store([(tmk, json.dumps(permits), url, json.dumps(owners_), at)])
+    _store([(t, json.dumps(p), u, None if o is None else json.dumps(o), at) for t, p, u, o in items])
     if _remote:
         try:
-            _api("POST", "?on_conflict=tmk", [{"tmk": tmk, "permits": permits, "url": url,
-                                               "owners": [list(x) for x in owners_], "checked_at": at}],
+            _api("POST", "?on_conflict=tmk", [{"tmk": t, "permits": p, "url": u, "owners": None if o is None else [list(x) for x in o],
+                                               "checked_at": at} for t, p, u, o in items],
                  prefer="resolution=merge-duplicates,return=minimal")
         except Exception as e:
-            log.warning("Couldn't save check to Supabase: %s", e)
+            log.warning("Couldn't save checks to Supabase: %s", e)

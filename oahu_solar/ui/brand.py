@@ -346,6 +346,22 @@ def _card(tmk: str, own: tuple[str, ...] | None) -> dict | None:
     return Q.build_card(permits_d, url, set(own) if own is not None else None)
 
 
+def _sync() -> dict | None:
+    """Supabase project for syncing the Saved list between devices (SUPABASE_URL + SUPABASE_KEY, from the
+    environment or Streamlit secrets). None = each browser keeps its own list."""
+    import os
+    def get(k):
+        v = os.environ.get(k, "")
+        if not v:
+            try:
+                v = str(st.secrets.get(k, ""))
+            except Exception:
+                v = ""
+        return v.strip()
+    url, key = get("SUPABASE_URL").rstrip("/"), get("SUPABASE_KEY")
+    return {"url": url, "key": key} if url and key else None
+
+
 def brand_page():
     st.markdown(Q.CSS + CSS, unsafe_allow_html=True)
     st.markdown("### ⭐ " + " / ".join(b.title() for b in C.YOUR_BRANDS) + " Homes")
@@ -353,10 +369,11 @@ def brand_page():
     mode = st.segmented_control("Search by", ["Area", "Radius", "📌 Saved"], key="sr_mode", default="Area",
                                 label_visibility="collapsed")
     if mode == "📌 Saved":
-        st.caption("Every home a battery check finds with **no battery** is saved here automatically. It's kept "
-                   "in this phone's browser, so it stays even when the app restarts (another phone or computer "
-                   "has its own list). ✓ Knocked marks it done; ⬇ CSV downloads the list.")
-        F.render([], None, route=False, sig="saved", saved_view=True)
+        st.caption("Every home a battery check finds with **no battery** is saved here automatically. "
+                   + ("☁ Synced: your phone and laptop share this list. " if _sync() else
+                      "Kept in this browser (another phone or computer has its own list). ")
+                   + "✓ Knocked marks it done; ⬇ CSV downloads the list.")
+        F.render([], None, route=False, sig="saved", saved_view=True, sync=_sync())
         return
     if mode == "Radius":
         how = st.segmented_control("Center", ["Address / street", "📍 Tap map"], key="sr_how",
@@ -441,7 +458,7 @@ def brand_page():
     shown = hits.head(MAP_MAX)
     sig = hashlib.md5(("|".join(shown["property_key"]) + str(order)).encode()).hexdigest()[:12]
     F.render([_home_dict(r, "dist" in shown.columns) for r in shown.itertuples()], bounds,
-             route=order == "Walking route", sig=sig)
+             route=order == "Walking route", sig=sig, sync=_sync())
     st.caption("Tap a home to find its dot; tap a dot to find the home. Dots sit on the house (City building "
                "map); where it couldn't be pinned down the label says \"lot center\". "
                "🧭 Go uses the street address. Homes whose permit names a subcontractor instead of "

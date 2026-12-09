@@ -33,12 +33,12 @@ def city_button(url: str) -> str:
 
 
 def render(homes: list[dict], bounds, route: bool, sig: str, height: int = 760,  # 760 fits a phone screen
-           saved_view: bool = False):
+           saved_view: bool = False, sync: dict | None = None):
     """homes: dicts with key, addr, lat, lon, status, meta, verdict, dist, go, city (HTML), details (HTML).
 
     Every home shown with "no battery" is also kept in this browser's own storage (localStorage), so the Saved
     view (saved_view=True, homes ignored) can show them later, even after the hosted server restarts."""
-    data = json.dumps({"homes": homes, "bounds": bounds, "route": route, "sig": sig, "saved_view": saved_view,
+    data = json.dumps({"homes": homes, "bounds": bounds, "route": route, "sig": sig, "saved_view": saved_view, "sync": sync,
                        "statuses": {k: [c, lab, line] for k, (c, lab, line) in STATUSES.items()}}
                       ).replace("</", "<\\/")
     qcss = Q.CSS.replace("<style>", "").replace("</style>", "")
@@ -93,35 +93,72 @@ summary {{color:#555;cursor:pointer}}
 const D = JSON.parse({json.dumps(data)});
 const S = D.statuses;
 
-// --- Saved list: kept in this browser (survives app restarts); no-battery homes are added automatically ---------
+// --- Saved list -------------------------------------------------------------------------------------------
+// No-battery homes are added automatically. With Supabase set up (D.sync) the list lives there, shared by phone and
+// laptop; without it, in this browser's own storage. Either way it survives restarts of the hosted app.
 const LS = (() => {{ try {{ return window.parent.localStorage; }} catch (e) {{ return window.localStorage; }} }})();
 const SK = "osl_saved";
-const loadSaved = () => {{ try {{ return JSON.parse(LS.getItem(SK) || "{{}}"); }} catch (e) {{ return {{}}; }} }};
-const keepSaved = o => {{ try {{ LS.setItem(SK, JSON.stringify(o)); }} catch (e) {{}} }};
-if (!D.saved_view) {{
-  const sv = loadSaved(); let changed = false;
-  D.homes.forEach(h => {{
-    if (h.status === "nobat") {{
-      const old = sv[h.key];
-      sv[h.key] = {{...h, dist: "", details: "", savedAt: old ? old.savedAt : Date.now(),
-                   status: old && old.status === "done" ? "done" : "nobat"}};
-      changed = true;
-    }} else if (h.status === "bat" && sv[h.key]) {{ delete sv[h.key]; changed = true; }}
-  }});
-  if (changed) keepSaved(sv);
-}}
-const H = D.saved_view
-  ? Object.values(loadSaved()).sort((a, b) => (a.status === "done") - (b.status === "done") || a.addr.localeCompare(b.addr))
-  : D.homes;
-if (D.saved_view && !D.bounds) {{
-  const g = H.filter(h => h.lat != null);
-  if (g.length) D.bounds = [[Math.min(...g.map(h => h.lat)), Math.min(...g.map(h => h.lon))],
-                            [Math.max(...g.map(h => h.lat)), Math.max(...g.map(h => h.lon))]];
+const localLoad = () => {{ try {{ return JSON.parse(LS.getItem(SK) || "{{}}"); }} catch (e) {{ return {{}}; }} }};
+const localKeep = o => {{ try {{ LS.setItem(SK, JSON.stringify(o)); }} catch (e) {{}} }};
+const SY = D.sync;
+const api = (q, opt = {{}}) => fetch(SY.url + "/rest/v1/saved_homes" + q, {{...opt, headers: {{apikey: SY.key,
+  Authorization: "Bearer " + SY.key, "Content-Type": "application/json", ...(opt.headers || {{}})}}}})
+  .then(r => {{ if (!r.ok) throw new Error("sync " + r.status); return r; }});
+const slim = h => ({{...h, dist: "", details: ""}});
+const keyIn = ks => "?key=in.(" + ks.map(k => '"' + String(k).replace(/"/g, "") + '"').join(",") + ")";
+const Saved = {{
+  async load() {{
+    if (!SY) return localLoad();
+    const loc = localLoad();  // first time this device syncs: move its own list up, then forget it locally
+    if (Object.keys(loc).length) {{ await Saved.add(Object.values(loc), true); localKeep({{}}); }}
+    const out = {{}};
+    (await (await api("?select=key,data,status")).json()).forEach(x => out[x.key] = {{...x.data, status: x.status}});
+    return out;
+  }},
+  async add(homes, withStatus = false) {{  // insert or refresh; never undoes "Knocked"
+    if (!homes.length) return;
+    if (!SY) {{
+      const sv = localLoad();
+      homes.forEach(h => sv[h.key] = {{...slim(h), savedAt: sv[h.key]?.savedAt || Date.now(),
+        status: (withStatus && h.status === "done") || sv[h.key]?.status === "done" ? "done" : "nobat"}});
+      return localKeep(sv);
+    }}
+    await api("?on_conflict=key", {{method: "POST", headers: {{Prefer: "resolution=merge-duplicates,return=minimal"}},
+      body: JSON.stringify(homes.map(h => withStatus ? {{key: h.key, data: slim(h), status: h.status === "done" ? "done" : "nobat"}}
+                                                    : {{key: h.key, data: slim(h)}}))}});
+  }},
+  async remove(keys) {{
+    if (!keys.length) return;
+    if (!SY) {{ const sv = localLoad(); keys.forEach(k => delete sv[k]); return localKeep(sv); }}
+    await api(keyIn(keys), {{method: "DELETE"}});
+  }},
+  async setStatus(key, status) {{
+    if (!SY) {{ const sv = localLoad(); if (sv[key]) sv[key].status = status; return localKeep(sv); }}
+    await api(keyIn([key]), {{method: "PATCH", body: JSON.stringify({{status}})}});
+  }},
+}};
+
+async function boot() {{
+  let H, note = "";
+  if (D.saved_view) {{
+    try {{ H = Object.values(await Saved.load()); note = SY ? "☁ synced" : "📱 this device only"; }}
+    catch (e) {{ H = Object.values(localLoad()); note = "⚠ couldn't reach sync — showing this device's list"; }}
+    H.sort((a, b) => (a.status === "done") - (b.status === "done") || a.addr.localeCompare(b.addr));
+    const g = H.filter(h => h.lat != null);
+    if (g.length) D.bounds = [[Math.min(...g.map(h => h.lat)), Math.min(...g.map(h => h.lon))],
+                              [Math.max(...g.map(h => h.lat)), Math.max(...g.map(h => h.lon))]];
+  }} else {{
+    H = D.homes;
+    Saved.add(H.filter(h => h.status === "nobat")).catch(() => {{}});
+    Saved.remove(H.filter(h => h.status === "bat").map(h => h.key)).catch(() => {{}});
+  }}
+  main(H, note);
 }}
 const store = window.sessionStorage;
 const hidden = new Set(JSON.parse(store.getItem("fm_hidden") || "[]"));
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}})[c]);
 
+function main(H, note) {{
 // --- color key, doubling as filter chips -------------------------------------------------------------
 function drawKey() {{
   const counts = {{}}; H.forEach(h => counts[h.status] = (counts[h.status] || 0) + 1);
@@ -129,7 +166,8 @@ function drawKey() {{
     `<span class="chip ${{hidden.has(k) ? "off" : ""}}" data-k="${{k}}"><span class="dot" style="background:${{c}}"></span>`
     + `${{lab}} <b>${{counts[k]}}</b></span>`).join("")
     + `<span class="chip" style="border:0;color:#888;cursor:default">tap to hide/show</span>`
-    + (D.saved_view && H.length ? `<span class="chip" id="csv">⬇ CSV</span>` : "");
+    + (D.saved_view && H.length ? `<span class="chip" id="csv">⬇ CSV</span>` : "")
+    + (note ? `<span class="chip" style="border:0;color:#888;cursor:default">${{note}}</span>` : "");
   const csv = document.getElementById("csv");
   if (csv) csv.onclick = () => {{
     const q = v => '"' + String(v ?? "").replace(/"/g, '""') + '"';
@@ -217,9 +255,11 @@ list.addEventListener("click", e => {{
   if (cp) return copy(cp);
   const dn = e.target.closest("button[data-done]"), dl = e.target.closest("button[data-del]");
   if (dn || dl) {{
-    const sv = loadSaved(), k = (dn || dl).dataset[dn ? "done" : "del"];
-    if (dl) delete sv[k]; else if (sv[k]) sv[k].status = sv[k].status === "done" ? "nobat" : "done";
-    keepSaved(sv); location.reload(); return;
+    const k = (dn || dl).dataset[dn ? "done" : "del"];
+    const was = (H.find(h => h.key === k) || {{}}).status;
+    (dl ? Saved.remove([k]) : Saved.setStatus(k, was === "done" ? "nobat" : "done"))
+      .then(() => location.reload(), () => alert("Couldn't save that change. Check your connection and try again."));
+    return;
   }}
   if (e.target.closest("a,button,form,details")) return;   // the buttons do their own thing
   const it = e.target.closest(".item"); if (it) select(+it.dataset.i, "list");
@@ -265,4 +305,6 @@ async function copy(b) {{
 }}
 
 drawKey(); applyFilter();
+}}
+boot();
 </script></body></html>""", height=height)

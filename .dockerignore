@@ -1,0 +1,13 @@
+.venv
+.git
+**/__pycache__
+.pytest_cache
+data/raw
+data/parcels
+data/backups
+data/*.db
+data/*.db-*
+data/app.log
+reports
+samples
+start_outside.command

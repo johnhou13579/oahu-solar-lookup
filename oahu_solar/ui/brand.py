@@ -1,0 +1,467 @@
+"""Sunrun Homes: every home whose solar permit was installed by one of YOUR_BRANDS (Sunrun, Vivint),
+searchable by street / neighbourhood / ZIP, with a one-tap battery check against the City's DPP site.
+Built for a phone while canvassing."""
+from __future__ import annotations
+
+import hashlib
+import re
+import urllib.parse
+
+import folium
+import pandas as pd
+import streamlit as st
+from folium.plugins import LocateControl
+from streamlit_folium import st_folium
+
+from .. import buildings as B
+from .. import config as C
+from .. import dpp
+from . import common as U
+from . import fieldmap as F
+from . import quick as Q
+
+PAGE = 25          # homes per "Check next" tap
+MAP_MAX = 600      # most dots drawn on one map (phones slow down beyond this)
+_ZIP_RE = re.compile(r"\b(96\d{3})\s*$")
+
+
+def _town_area_zip(raw: str) -> tuple[str, str, str]:
+    """'310 ANAPALAU ST Honolulu / Hawaii Kai 96825' -> ('HONOLULU', 'HAWAII KAI', '96825')."""
+    from ..normalize import CITY_NAMES
+    s = (raw or "").upper().strip()
+    m = _ZIP_RE.search(s)
+    z = m.group(1) if m else ""
+    s = _ZIP_RE.sub("", s).strip()
+    area = ""
+    if "/" in s:
+        s, _, area = s.partition("/")
+        s, area = s.strip(), area.strip()
+    town = next((c for c in CITY_NAMES if s.endswith(" " + c)), "")
+    return town, area, z
+
+CSS = """
+<style>
+.sr-row {display:flex; gap:.5rem; align-items:baseline; padding:.45rem .2rem; border-bottom:1px solid #eee;
+         font-size:.95rem}
+.sr-addr {font-weight:600}
+.sr-meta {color:#666; font-size:.8rem}
+.sr-tag {font-size:.75rem; padding:1px 7px; border-radius:10px; white-space:nowrap}
+.sr-sunrun {background:#ffe0b2; color:#7a3e00}
+.sr-vivint {background:#e1d5f7; color:#3f1d7a}
+</style>
+"""
+
+
+def _brand_label(name: str) -> str:
+    n = (name or "").upper()
+    for b in C.YOUR_BRANDS:
+        if b in n:
+            return b.title()
+    return name
+
+
+@st.cache_data(show_spinner="Loading Sunrun / Vivint homes…")
+def brand_homes(brands: tuple[str, ...], buildings_version: float = 0.0) -> pd.DataFrame:
+    like = " OR ".join(["upper(p.contractor_name) LIKE ?"] * len(brands))
+    q = f"""
+        SELECT pr.property_key, pr.display_address, pr.house, pr.street, pr.unit, pr.lat, pr.lon, pr.geo_status,
+               COALESCE(NULLIF(pr.geo_tmk, ''), pr.tmks) AS tmk, pr.battery_status, pr.zip, pr.city,
+               p.contractor_name, p.permit_date, p.address_raw
+        FROM permits p
+        JOIN permit_class k USING (objectid)
+        JOIN property_permits pp USING (objectid)
+        JOIN properties pr ON pr.property_key = pp.property_key
+        WHERE k.pv_install = 1 AND pp.shared_link = 0
+          AND p.status_category IN ('Completed (permit closed)', 'Issued — not finalized')
+          AND ({like})"""
+    df = pd.read_sql_query(q, U.permits_con(), params=[f"%{b}%" for b in brands])
+    if df.empty:
+        return df
+    df = df.sort_values("permit_date")
+    g = df.groupby("property_key", sort=False)
+    out = g.agg(display_address=("display_address", "first"), house=("house", "first"), street=("street", "first"),
+                unit=("unit", "first"), lat=("lat", "first"), lon=("lon", "first"), geo_status=("geo_status", "first"),
+                tmk=("tmk", "first"), battery_status=("battery_status", "first"), zip=("zip", "first"),
+                city=("city", "first"), first_date=("permit_date", "first"), installer=("contractor_name", "last"),
+                address_raw=("address_raw", "last")).reset_index()
+    out["tmk"] = out["tmk"].fillna("").str.split(",").str[0]
+    # parcels holding more than one home in the permit data (condos, multi-house lots)
+    per_tmk = pd.read_sql_query("SELECT geo_tmk AS tmk, COUNT(*) AS n FROM properties WHERE geo_tmk != '' "
+                                "GROUP BY geo_tmk", U.permits_con()).set_index("tmk")["n"]
+    out["shared_parcel"] = (out["tmk"].map(per_tmk).fillna(1) > 1) | (out["unit"].fillna("") != "")
+    # dots on the house, not the middle of the lot (see buildings.py); "lot" where we can't tell
+    bl = B.load()
+    out["spot"] = "lot"
+    for i, r in out.iterrows():
+        pt = B.house_point(bl.get(r.tmk, []), r.house, r.unit or "", int(per_tmk.get(r.tmk, 1)))
+        if pt:
+            out.at[i, "lat"], out.at[i, "lon"], out.at[i, "spot"] = pt[0], pt[1], "house"
+    out["year"] = out["first_date"].fillna("").str[:4]
+    out["brand"] = out["installer"].map(_brand_label)
+    # area + ZIP from the DPP parcel address ("Honolulu / Hawaii Kai 96825")
+    parts = pd.DataFrame(out["address_raw"].map(_town_area_zip).tolist(), columns=["t", "a", "z"], index=out.index)
+    out["town"] = parts["t"]
+    out["area"] = parts["a"]
+    out["zip"] = out["zip"].where(out["zip"].fillna("") != "", parts["z"]).fillna("")
+    out["town"] = out["town"].where(out["town"] != "", out["city"].fillna(""))
+    out["sort_house"] = out["house"].map(lambda h: tuple(int(x) for x in re.findall(r"\d+", h)) or (0,))
+    return out.drop(columns=["address_raw", "city"])
+
+
+def _search(df: pd.DataFrame, q: str) -> pd.DataFrame:
+    q = re.sub(r"[ʻ'‘’]", "", q.upper()).strip()
+    if not q:
+        return df.iloc[0:0]
+    if re.fullmatch(r"96\d{3}", q):
+        return df[df["zip"] == q]
+    m = (df["street"].str.startswith(q) | df["area"].str.startswith(q) | df["town"].str.startswith(q)
+         | df["display_address"].str.contains(re.escape(q), regex=True))
+    return df[m]
+
+
+def _status(property_key: str) -> str | None:
+    """DPP verdict already fetched this session (🔋 / ☀️ / ⚪ / ⚠️), else None."""
+    return st.session_state.setdefault("sr_checked", {}).get(property_key)
+
+
+def _own_apps(r) -> set[str] | None:
+    """On a shared parcel (condo units, several houses on one TMK) judge a home only by its own permits."""
+    return Q.linked_apps(r.property_key) if r.shared_parcel else None
+
+
+WORKERS = 6  # City permit pages fetched at once: fast, but gentle on the City's site
+
+
+def _check(rows: pd.DataFrame, where=None):
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
+    done = st.session_state.setdefault("sr_checked", {})
+    todo = [r for r in rows.itertuples() if r.property_key not in done]
+    if not todo:
+        return
+    for r in todo:
+        if not r.tmk:
+            done[r.property_key] = "⚠️"
+    tmks = sorted({r.tmk for r in todo if r.tmk})  # condo units share one lot: fetch it once
+    bar = (where or st).progress(0.0, text="Reading City permit descriptions…")
+    got: dict[str, list[dict] | None] = {}
+    urls = st.session_state.setdefault("sr_urls", {})  # City page link per lot, for the map popups
+    ctx = get_script_run_ctx()
+
+    def fetch(tmk):
+        add_script_run_ctx(None, ctx)
+        return Q._dpp_by_tmk(tmk)
+
+    with ThreadPoolExecutor(WORKERS) as pool:
+        futs = {pool.submit(fetch, t): t for t in tmks}
+        for i, f in enumerate(as_completed(futs)):
+            try:
+                got[futs[f]], urls[futs[f]] = f.result()
+            except Exception:
+                got[futs[f]] = None
+            bar.progress((i + 1) / len(tmks), text=f"Checked {i + 1} of {len(tmks)}")
+    bar.empty()
+
+    for r in todo:
+        if not r.tmk:
+            continue
+        permits_d = got.get(r.tmk)
+        if permits_d is None:
+            done[r.property_key] = "⚠️"
+            continue
+        ps = [dpp.DPPPermit(**d) for d in permits_d]
+        own = _own_apps(r)
+        if own is not None:
+            ps = [p for p in ps if p.application_no in own]
+        done[r.property_key] = ("🔋" if any(p.mentions_battery for p in ps)
+                                else "☀️" if any(p.mentions_pv for p in ps) else "⚪")
+        # panels: the latest solar permit that states a count
+        counts = [dpp.panel_count(p.description) for p in ps if p.mentions_pv and p.status != "Permit revoked"]
+        counts = [c for c in counts if c]
+        if counts:
+            st.session_state.setdefault("sr_panels", {})[r.property_key] = counts[-1]
+
+
+def _pitch(r, with_status: bool = True) -> str:
+    """One line to open with at the door: brand, install year, panels, age, battery."""
+    from datetime import date
+    s = _status(r.property_key)
+    bits = [f"{r.brand} {r.year}" if r.year else r.brand]
+    n = st.session_state.get("sr_panels", {}).get(r.property_key)
+    if n:
+        bits.append(f"{n} panels")
+    if r.year and r.year.isdigit():
+        age = date.today().year - int(r.year)
+        bits.append(f"{age} yr{'s' if age != 1 else ''} old")
+    if with_status:
+        bits.append({"🔋": "battery on record", "☀️": "no battery on record", "⚪": "no solar wording on DPP",
+                     "⚠️": "couldn't read DPP"}.get(s, "battery not checked yet"))
+    return " · ".join(bits)
+
+
+def _walk_order(rows: pd.DataFrame, start_key: str) -> pd.DataFrame:
+    """Greedy nearest-neighbour walking order from the chosen home (straight-line distance).
+    Homes without coordinates go last, in house-number order."""
+    import math
+    pts = rows.dropna(subset=["lat", "lon"])
+    rest = rows[rows["lat"].isna()]
+    if pts.empty or start_key not in set(pts["property_key"]):
+        return rows
+    left = {r.property_key: (r.lat, r.lon) for r in pts.itertuples()}
+    order = [start_key]
+    cur = left.pop(start_key)
+    k = math.cos(math.radians(cur[0]))
+    while left:
+        nxt = min(left, key=lambda q: (left[q][0] - cur[0]) ** 2 + ((left[q][1] - cur[1]) * k) ** 2)
+        order.append(nxt)
+        cur = left.pop(nxt)
+    pts = pts.set_index("property_key").loc[order].reset_index()
+    return pd.concat([pts, rest], ignore_index=True)
+
+
+def _maps_link(r) -> str:
+    # The address, not our dot: dots are lot centers, Maps knows where the house is.
+    return "https://www.google.com/maps/dir/?api=1&destination=" + urllib.parse.quote(f"{r.display_address}, HI")
+
+
+RADII = {"¼ mi": 0.25, "½ mi": 0.5, "1 mi": 1.0, "2 mi": 2.0}
+
+
+def _center(addr: str) -> tuple[float, float, str] | None:
+    """Coordinates for any Oahu address in the permit data (not just Sunrun homes). If that exact house isn't
+    there, the nearest house number on the same street is used."""
+    from ..normalize import parse_address
+    r = U.matcher().match_one(addr)
+    p = r.property or {}
+    if p.get("lat") is not None and not pd.isna(p.get("lat")):
+        return float(p["lat"]), float(p["lon"]), p.get("display_address") or addr
+    a = parse_address(addr)
+    if not a.valid:
+        return None
+    rows = U.permits_con().execute(
+        "SELECT house, lat, lon, display_address FROM properties WHERE street=? AND lat IS NOT NULL",
+        (a.street,)).fetchall()
+    if not rows:
+        return None
+    num = lambda h: int(re.sub(r"\D", "", h.split("-")[-1] if "-" in h else h) or 0)  # noqa: E731
+    want = num(a.house.rsplit("-", 1)[0] if re.search(r"-[A-Z]$", a.house) else a.house)
+    pre = a.house.split("-")[0] if re.match(r"^\d{1,3}-\d", a.house) else None
+    cand = [r for r in rows if not pre or r[0].startswith(pre + "-")] or rows
+    h, lat, lon, disp = min(cand, key=lambda r: abs(num(r[0]) - want))
+    return lat, lon, f"near {disp}"
+
+
+def _streets_like(q: str) -> list[str]:
+    """Street names (as stored) matching a typed street with no house number, e.g. 'Hakeakea' or 'hakeakea st'."""
+    from ..normalize import normalize_street
+    q = normalize_street(re.sub(r"[ʻ'‘’]", "", q.upper()))
+    con = U.permits_con()
+    exact = con.execute("SELECT 1 FROM properties WHERE street=? AND lat IS NOT NULL LIMIT 1", (q,)).fetchone()
+    if exact:
+        return [q]
+    names = [r[0] for r in con.execute(
+        "SELECT street FROM properties WHERE street LIKE ? AND lat IS NOT NULL GROUP BY street ORDER BY COUNT(*) DESC",
+        (q + "%",)).fetchall()]
+    return [n for n in names if not re.search(r"\d", n)] or names  # drop garbled entries like "HAWAII KAI DR 6584 ..."
+
+
+def _street_points(street: str):
+    import numpy as np
+    pts = U.permits_con().execute("SELECT lat, lon FROM properties WHERE street=? AND lat IS NOT NULL",
+                                  (street,)).fetchall()
+    return np.array(pts, dtype=float)
+
+
+def _dist_to_points(lat, lon, anchor) -> "np.ndarray":
+    """Miles from each (lat, lon) to the nearest anchor point (one point for an address or map tap, every
+    lot on the street for a street)."""
+    import numpy as np
+    best = np.full(len(lat), np.inf)
+    for a_lat, a_lon in anchor:
+        best = np.minimum(best, _miles(lat, lon, a_lat, a_lon))
+    return best
+
+
+def _jump():
+    """Typed address/street on the tap-map screen: move the pin there (a street jumps to its middle house)."""
+    q = st.session_state.get("sr_jump", "").strip()
+    st.session_state["sr_jump_err"] = ""
+    if not q:
+        return
+    if re.match(r"^\s*\d", q):
+        ctr = _center(q)
+        if ctr:
+            st.session_state["sr_pt"] = (round(ctr[0], 6), round(ctr[1], 6))
+            return
+    else:
+        streets = _streets_like(q)
+        if streets:
+            pts = _street_points(streets[0])
+            if len(pts):
+                # the house closest to the street's average position, so the pin lands on the street
+                mid = pts[((pts - pts.mean(axis=0)) ** 2).sum(axis=1).argmin()]
+                st.session_state["sr_pt"] = (round(float(mid[0]), 6), round(float(mid[1]), 6))
+                return
+    st.session_state["sr_jump_err"] = "Couldn't find that on the map. Check the spelling, or just tap the map."
+
+
+def _pick_on_map(rad_mi: float):
+    """A map to tap the search center on. Returns (lat, lon) of the last tap, or None."""
+    pt = st.session_state.get("sr_pt")
+    zoom = (13 if rad_mi > 1 else 14) if pt else 10  # fixed zoom: a bigger radius shows as a bigger circle
+    m = folium.Map(location=list(pt) if pt else [21.45, -157.98], zoom_start=zoom,
+                   tiles="OpenStreetMap", control_scale=True)
+    if pt:
+        folium.Circle(pt, radius=rad_mi * 1609.34, color="#ff8f00", weight=2, fill=True, fill_opacity=.08).add_to(m)
+        folium.Marker(pt, icon=folium.Icon(color="orange", icon="star")).add_to(m)
+    LocateControl(auto_start=False, flyTo=True, keepCurrentZoomLevel=False,
+                  strings={"title": "Show my location"}).add_to(m)
+    out = st_folium(m, height=340, use_container_width=True, returned_objects=["last_clicked"],
+                     key=f"sr_pick_{rad_mi}_{pt}")  # new key = redraw when the radius or spot changes
+    click = (out or {}).get("last_clicked")
+    if click:
+        new = (round(click["lat"], 6), round(click["lng"], 6))
+        if new != pt:
+            st.session_state["sr_pt"] = new
+            st.rerun()
+    return st.session_state.get("sr_pt")
+
+
+def _miles(lat, lon, lat0, lon0):
+    import numpy as np
+    la1, lo1, la2, lo2 = map(np.radians, (lat, lon, lat0, lon0))
+    h = np.sin((la2 - la1) / 2) ** 2 + np.cos(la1) * np.cos(la2) * np.sin((lo2 - lo1) / 2) ** 2
+    return 3958.8 * 2 * np.arcsin(np.sqrt(h))
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner=False)
+def _card(tmk: str, own: tuple[str, ...] | None) -> dict | None:
+    try:
+        permits_d, url = Q._dpp_by_tmk(tmk)
+    except Exception:
+        return None
+    return Q.build_card(permits_d, url, set(own) if own is not None else None)
+
+
+def brand_page():
+    st.markdown(Q.CSS + CSS, unsafe_allow_html=True)
+    st.markdown("### ⭐ " + " / ".join(b.title() for b in C.YOUR_BRANDS) + " Homes")
+    df = brand_homes(tuple(C.YOUR_BRANDS), B.version())
+    mode = st.segmented_control("Search by", ["Area", "Radius"], key="sr_mode", default="Area",
+                                label_visibility="collapsed")
+    if mode == "Radius":
+        how = st.segmented_control("Center", ["Address / street", "📍 Tap map"], key="sr_how",
+                                   default="Address / street", label_visibility="collapsed")
+        rad = st.segmented_control("Radius", list(RADII), key="sr_rad", default="½ mi", label_visibility="collapsed")
+        rad_mi = RADII[rad or "½ mi"]
+        pts = df.dropna(subset=["lat", "lon"]).copy()
+        if how == "📍 Tap map":
+            st.text_input("Jump to", key="sr_jump", on_change=_jump, label_visibility="collapsed",
+                          placeholder="Address or street to jump to (optional)")
+            if st.session_state.get("sr_jump_err"):
+                st.warning(st.session_state["sr_jump_err"])
+            st.caption("Type an address, or tap 📍 (top-left of the map) to jump to where you are. "
+                       "Then tap the map to move the search spot.")
+            pt = _pick_on_map(rad_mi)
+            if not pt:
+                return
+            anchor, where = [pt], "the map pin"
+        else:
+            cq = st.text_input("Center", key="sr_center", label_visibility="collapsed",
+                               placeholder="Address or just a street — e.g. 87-890 Hakeakea St, or Hakeakea")
+            if not cq.strip():
+                st.caption("Type an address, or only a street name to cover the whole street plus the homes "
+                           "around it. Lists every Sunrun/Vivint home within that distance, nearest first.")
+                return
+            if re.match(r"^\s*\d", cq):
+                ctr = _center(cq)
+                if not ctr:
+                    st.warning("Couldn't place that address on the map. Try just the street name.")
+                    return
+                anchor, where = [ctr[:2]], ctr[2]
+            else:
+                streets = _streets_like(cq)
+                if not streets:
+                    st.warning("No street by that name in the permit data. Check the spelling.")
+                    return
+                street = streets[0] if len(streets) == 1 else st.selectbox("Street", streets, key="sr_cstreet")
+                anchor, where = _street_points(street), f"all of {street}"
+        pts["dist"] = _dist_to_points(pts["lat"].to_numpy(), pts["lon"].to_numpy(), anchor)
+        hits = pts[pts["dist"] <= rad_mi].sort_values("dist")
+        st.caption(f"Within {rad or '½ mi'} of {where}"
+                   + (" (that exact house isn't in the permit data)" if where.startswith("near") else ""))
+    else:
+        q = st.text_input("Area", key="sr_q", label_visibility="collapsed",
+                          placeholder="Street, neighborhood or ZIP — e.g. Hakeakea, Hawaii Kai, 96792")
+        if not q.strip():
+            st.caption(f"{len(df):,} homes on Oahu have a solar permit installed by "
+                       + " or ".join(b.title() for b in C.YOUR_BRANDS)
+                       + " (City permit records 2005 – Jun 2025). Search an area, or switch to Radius.")
+            return
+        hits = _search(df, q)
+        streets = hits["street"].value_counts()
+        if len(streets) > 1:
+            pick = st.selectbox("Street", ["All streets"] + list(streets.index), key="sr_street",
+                                format_func=lambda s: s if s == "All streets" else f"{s} ({streets[s]})")
+            if pick != "All streets":
+                hits = hits[hits["street"] == pick]
+        hits = hits.sort_values(["street", "sort_house", "unit"])
+    if hits.empty:
+        st.warning("No " + "/".join(b.title() for b in C.YOUR_BRANDS) + " homes found there.")
+        return
+
+    geo = hits.dropna(subset=["lat", "lon"])
+    bounds = ([[geo.lat.min(), geo.lon.min()], [geo.lat.max(), geo.lon.max()]] if len(geo) else None)
+    order = st.segmented_control("Order", ["Nearest" if mode == "Radius" else "House #", "Walking route"],
+                                 key=f"sr_order_{mode}", default="Nearest" if mode == "Radius" else "House #",
+                                 label_visibility="collapsed")
+    if order == "Walking route" and len(hits):
+        opts = list(hits["property_key"])
+        labels = dict(zip(hits["property_key"], hits["display_address"]))
+        start = st.selectbox("I'm at / starting from", opts, key="sr_start", format_func=lambda k: labels[k])
+        hits = _walk_order(hits, start)
+
+    pending = hits[hits["property_key"].map(lambda k: _status(k) is None)]
+    nxt = pending.head(PAGE)
+    st.caption(f"{len(hits):,} homes · {len(pending):,} not checked yet"
+               + (f" · showing the first {MAP_MAX:,}" if len(hits) > MAP_MAX else ""))
+    go = st.button(f"🔋 Check next {len(nxt)} unchecked" + (" (nearest first)" if order == "Nearest" else "")
+                   if len(nxt) else "✓ All checked", type="primary", width="stretch", disabled=not len(nxt))
+    progress = st.empty()  # the check runs after the map is drawn, so the map stays on screen meanwhile
+
+    shown = hits.head(MAP_MAX)
+    sig = hashlib.md5(("|".join(shown["property_key"]) + str(order)).encode()).hexdigest()[:12]
+    F.render([_home_dict(r, "dist" in shown.columns) for r in shown.itertuples()], bounds,
+             route=order == "Walking route", sig=sig)
+    st.caption("Tap a home to find its dot; tap a dot to find the home. Dots sit on the house (City building "
+               "map); a dashed outline means the lot center, where the house couldn't be pinned down. "
+               "🧭 Go uses the street address. Homes whose permit names a subcontractor instead of "
+               + "/".join(b.title() for b in C.YOUR_BRANDS) + " aren't listed.")
+    if go:
+        _check(nxt, progress)
+        st.rerun()
+
+
+def _home_dict(r, has_dist: bool) -> dict:
+    """One home for the map + list component."""
+    s = _status(r.property_key)
+    place = (r.area or r.town).title()
+    c = None
+    if s is not None and r.tmk:
+        own = _own_apps(r)
+        c = _card(r.tmk, tuple(sorted(own)) if own is not None else None)
+    url = (c or {}).get("url") or st.session_state.get("sr_urls", {}).get(r.tmk)
+    return {
+        "key": r.property_key, "addr": r.display_address,
+        "lat": None if pd.isna(r.lat) else float(r.lat), "lon": None if pd.isna(r.lon) else float(r.lon),
+        "status": F.EMOJI_TO_STATUS.get(s, "err"),
+        "spot": getattr(r, "spot", "lot"),
+        "meta": _pitch(r, with_status=False) + (f" · {place}" if place else ""),
+        "verdict": c["verdict"] if c else None,
+        "owner": (c or {}).get("owner", ""),
+        "dist": f"{r.dist:.2f} mi" if has_dist and pd.notna(getattr(r, "dist", None)) else "",
+        "go": _maps_link(r),
+        "city": (F.city_button(url) if url else
+                 f'<a href="/?a={urllib.parse.quote(r.display_address)}" target="_blank">🏛 Look up</a>'),
+        "details": (c["lines"] + "<hr style='margin:.4rem 0'>" + c["full"]) if c else "",
+    }

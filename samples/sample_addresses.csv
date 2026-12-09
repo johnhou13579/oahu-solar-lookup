@@ -1,0 +1,41 @@
+address,category,app_classification,match
+625-A OLOMANA ST,"solar, no battery, hyphenated, older",Solar recorded — no battery record found,Normalized match
+993-B IO LN,"solar, no battery, hyphenated, older",Solar recorded — no battery record found,Exact match
+543-A N JUDD ST,"solar, no battery, hyphenated, older",Solar recorded — no battery record found,Exact match
+718-A SPENCER ST,"solar, no battery, hyphenated, older",Solar recorded — no battery record found,Normalized match
+320-B KAWAINUI ST,"solar, no battery, hyphenated, older",Solar recorded — no battery record found,Normalized match
+49 NINIKO PL,"solar, no battery, Honolulu-style",Solar recorded — no battery record found,Normalized match
+75 KALIKO DR,"solar, no battery, Honolulu-style",Solar recorded — no battery record found,Exact match
+11 HILL DR,"solar, no battery, Honolulu-style",Solar recorded — no battery record found,Normalized match
+28 KUUALA ST,"solar, no battery, Honolulu-style",Solar recorded — no battery record found,Normalized match
+754 22ND AVE,"solar, no battery, recent",Solar recorded — no battery record found,Normalized match
+733-B 21ST AVE,"solar, no battery, recent",Solar recorded — no battery record found,Normalized match
+94-1107 WIKANI ST,solar and battery,Solar and battery recorded,Normalized match
+98-1727 KUPUKUPU ST,solar and battery,Solar and battery recorded,Normalized match
+91-1113 HOKUA ST,solar and battery,Solar and battery recorded,Normalized match
+91-1171 MAKAALOA ST,solar and battery,Solar and battery recorded,Normalized match
+91-1654 BURKE ST,solar and battery,Solar and battery recorded,Normalized match
+1186 KAIKOHOLA ST,"battery, no solar",Battery recorded — no solar record found,Exact match
+653 ALA MOANA,"battery, no solar",Battery recorded — no solar record found,Normalized match
+54-140 PUUOWAA ST,"battery, no solar",Battery recorded — no solar record found,Exact match
+7240 ANAKUA ST,uncertain: not finalized,Uncertain — manual review required,Exact match
+808 PAHUMELE PL,uncertain: not finalized,Uncertain — manual review required,Exact match
+661 KILANI AVE,uncertain: only cancelled/revoked,Uncertain — manual review required,Normalized match
+696 KIHAPAI ST,uncertain: only cancelled/revoked,Uncertain — manual review required,Exact match
+119 POLOKE PL,uncertain: PV removal,Uncertain — manual review required,Exact match
+175 WAOKANAKA PL,uncertain: permit lists another house,Uncertain — manual review required,Exact match
+355 MANAE ST,uncertain: permit lists another house,Uncertain — manual review required,Exact match
+32 KAUILA ST,no solar/battery records,No solar or battery records found,Normalized match
+12 HALAKAHIKI PL,no solar/battery records,No solar or battery records found,Exact match
+25 KAILUA RD,no solar/battery records,No solar or battery records found,Exact match
+60 LAKEVIEW CIR,no solar/battery records,No solar or battery records found,Exact match
+1120 KAKALA ST UNIT 504,unit-level record,Solar recorded — no battery record found,Normalized match
+444 MANANAI PL UNIT 9T,unit-level record,Solar recorded — no battery record found,Normalized match
+"625-A Olomana Street, HI",variant of real address,Solar recorded — no battery record found,Normalized match
+"993-B Io Ln, HI",variant of real address,Solar recorded — no battery record found,Normalized match
+"543-A N Judd Street, HI",variant of real address,Solar recorded — no battery record found,Normalized match
+"718-A Spencer Street, HI",variant of real address,Solar recorded — no battery record found,Normalized match
+"320-B Kawainui Street, HI",variant of real address,Solar recorded — no battery record found,Normalized match
+"49 Niniko Place, HI",variant of real address,Solar recorded — no battery record found,Normalized match
+99-999 Nowhere St,nonexistent (fabricated),Address not found,Address not found
+91-9999 Fort Weaver Rd,nonexistent house number,Address not found,Address not found

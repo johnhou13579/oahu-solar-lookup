@@ -1,0 +1,30 @@
+"""Oahu Solar Lookup — Streamlit entry point.   Run:  streamlit run app.py"""
+import streamlit as st
+
+from oahu_solar import config as C
+
+st.set_page_config(page_title=C.APP_TITLE, page_icon="☀️", layout="wide", initial_sidebar_state="auto")
+
+from oahu_solar.ui.gate import require_password  # noqa: E402
+
+require_password()  # only when APP_PASSWORD is set (hosted online)
+
+if not C.PERMITS_DB.exists():
+    st.title(C.APP_TITLE)
+    st.error("The permit database has not been built yet.")
+    st.code("source .venv/bin/activate\npython scripts/ingest.py", language="bash")
+    st.stop()
+
+from oahu_solar.ui import brand, pages, quick  # noqa: E402
+
+check = st.Page(quick.quick_page, title="Quick Check", icon="🔋", url_path="check", default=True)
+homes = st.Page(brand.brand_page, title="Sunrun Homes", icon="⭐", url_path="homes")
+lookup = st.Page(pages.lookup_page, title="Bulk Lookup", icon="🔎", url_path="lookup")
+saved = st.Page(pages.saved_page, title="Saved Properties", icon="📋", url_path="saved")
+lists = st.Page(pages.lists_page, title="Lists", icon="🗂️", url_path="lists")
+history = st.Page(pages.history_page, title="Search History", icon="🕘", url_path="history")
+data = st.Page(pages.data_page, title="Data & Backup", icon="🗄️", url_path="data")
+st.session_state["_pages"] = {"lookup": lookup}
+
+nav = st.navigation([check, homes, lookup, saved, lists, history, data], position="top")
+nav.run()

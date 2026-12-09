@@ -1,0 +1,15 @@
+# Render Blueprint: New → Blueprint → pick this repo. You'll be asked for APP_PASSWORD.
+services:
+  - type: web
+    name: oahu-solar-lookup
+    runtime: docker
+    plan: starter          # always on (the free plan sleeps and can't keep saved lists)
+    region: oregon         # closest Render region to Hawaii
+    healthCheckPath: /_stcore/health
+    envVars:
+      - key: APP_PASSWORD
+        sync: false        # you type it in Render; it is never in the repo
+    disk:
+      name: tracker
+      mountPath: /var/data
+      sizeGB: 1

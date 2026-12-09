@@ -170,6 +170,34 @@ def permits_tab_form(url: str, label: str, style: str = "") -> str:
             f'<button type="submit" style="{style}">{label}</button></form>')
 
 
+OWNERS_PANE = "713955"  # the property page's "Owners" tab (same on every property, like the permits tab)
+_OWNER_ROW = re.compile(r"^\s*([A-Za-z ]+?):\s*(.+?)\s+Pct:.*?Address:\s*(.*)$")
+
+
+def format_owner(raw: str) -> str:
+    """City owner records to readable names: "CHEN,DAIFANG" -> "Daifang Chen",
+    "SUEDA,DEAN T/WANDA C TR" -> "Dean T & Wanda C Sueda (trust)"."""
+    r = re.sub(r"\s+", " ", raw).strip(" ,")
+    trust = bool(re.search(r"\b(TR|TRS|TRUST|TRUSTEE|TRUSTEES)$", r))
+    r = re.sub(r"\s*\b(TR|TRS|TRUSTEE|TRUSTEES)$", "", r)
+    if "," in r and not re.search(r"\b(LLC|INC|CORP|LTD|TRUST|ASSN|CO)\b", r):
+        last, first = r.split(",", 1)
+        r = f"{' & '.join(x.strip() for x in first.split('/'))} {last.strip()}"
+    r = r.title()
+    return r + (" (trust)" if trust else "")
+
+
+def fetch_owners(url: str) -> list[tuple[str, str]]:
+    """Current owners of record from the property page's Owners tab: [(name, address)]."""
+    page, _ = _post(_opener(), url, {**PERMITS_TAB_FORM, "paneid": OWNERS_PANE})
+    out = []
+    for row in re.findall(r'<tr class="possegrid[^"]*"[^>]*>(.*?)</tr>', page, re.S):
+        m = _OWNER_ROW.match(_strip(row))
+        if m and m.group(2).strip():
+            out.append((format_owner(m.group(2)), m.group(3).strip(" ,")))
+    return out
+
+
 def _object_url(oid: str) -> str:
     return BASE + f"Default.aspx?PossePresentation=TaxMapKey&PosseObjectId={oid}"
 

@@ -86,3 +86,10 @@ def test_owner_name():
     assert owner_name("92-661 MAKAKILO DR C/13 // Dwayne Dela Pena - NEW PV") == "Dwayne Dela Pena"
     assert owner_name("NEW PV SYSTEM 7.2 KW - ROOF MOUNT") == ""
     assert owner_name("Install 20 panels") == ""
+
+
+def test_format_owner():
+    from oahu_solar.dpp import format_owner
+    assert format_owner("CHEN,DAIFANG") == "Daifang Chen"
+    assert format_owner("SOARES,ETHEL J TR") == "Ethel J Soares (trust)"
+    assert format_owner("SUEDA,DEAN T/WANDA C TR") == "Dean T & Wanda C Sueda (trust)"

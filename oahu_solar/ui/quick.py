@@ -136,8 +136,9 @@ def linked_apps(property_key: str) -> set[str]:
     return {a for (a,) in U.permits_con().execute(q, (property_key,)) if a}
 
 
-def _owner(permits) -> str:
-    """Name on the home's most recent permit that has one (DPP online permits start with it)."""
+def _permit_name(permits) -> tuple[str, str]:
+    """(name, year) on the home's most recent permit that starts with one. That is whoever applied back then:
+    the house may have been sold since, so it's shown only as a note under the current owners."""
     from datetime import datetime
 
     def when(p):
@@ -148,8 +149,45 @@ def _owner(permits) -> str:
     for p in sorted(permits, key=when, reverse=True):
         n = dpp.owner_name(p.description)
         if n:
-            return n
-    return ""
+            return n, _year(p)
+    return "", ""
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner=False)
+def _dpp_owners(url: str) -> list[tuple[str, str]]:
+    """Current owners of record (City Owners tab). [] if it can't be read: a name is a nice-to-have, never a
+    reason to fail a battery check."""
+    try:
+        return dpp.fetch_owners(url)
+    except Exception:
+        return []
+
+
+def who(c: dict, house: str = "", crowded: bool = False) -> tuple[str, str]:
+    """(owners line, note) for a home card. Owners come from the City's property record (current); on lots with
+    several homes or many owners (condos) only owners whose address has this house number are kept. The note
+    says when the solar-era permit was filed under someone else (likely sold since)."""
+    owners = _dpp_owners(c["url"]) if c.get("url") else []
+    if crowded or len(owners) > 4:
+        mine = [n for n, a in owners if house and re.match(rf"^{re.escape(house)}\b", a or "")]
+        owners = [(n, "") for n in mine]
+    names = [n for n, _ in owners][:4]
+    line = ", ".join(names)
+    pn, py = c.get("permit_name", ""), c.get("permit_name_year", "")
+    note = ""
+    if pn:
+        last = pn.split()[-1].lower()
+        if not names:
+            line = pn + (f" (on {py} permit)" if py else "")
+        elif not any(last in n.lower().split() for n in names):
+            note = f"{py + ' ' if py else ''}permit under {pn} — sold since?"
+    return line, note
+
+
+def _who_html(c: dict, house: str) -> str:
+    line, note = who(c, house)
+    return ((f"<div class='qc-s'>👤 {html.escape(line)}</div>" if line else "")
+            + (f"<div class='qc-d'>{html.escape(note)}</div>" if note else ""))
 
 
 def build_card(permits_d: list[dict], url: str, own_apps: set[str] | None = None) -> dict:
@@ -186,7 +224,8 @@ def build_card(permits_d: list[dict], url: str, own_apps: set[str] | None = None
                       f"{html.escape(_short_installer(inst.get(p.application_no, '')))}</div>")
                    for p in all_p)
     return {"emoji": emoji, "verdict": verdict, "bits": bits, "lines": lines, "full": full,
-            "n_all": len(all_p), "has_solar": bool(solar), "url": url, "owner": _owner(mine)}
+            "n_all": len(all_p), "has_solar": bool(solar), "url": url,
+            **dict(zip(("permit_name", "permit_name_year"), _permit_name(mine)))}
 
 
 def _check_one(addr: str, tmk: str = "", compact: bool = False, own_apps: set[str] | None = None,
@@ -216,7 +255,7 @@ def _check_one(addr: str, tmk: str = "", compact: bool = False, own_apps: set[st
         c = build_card(permits_d, url, own_apps)
         bits = c["bits"] + ([html.escape(extra)] if extra else [])
         st.markdown(f"<div class='qc-v'>{c['emoji']} {c['verdict']}</div>"
-                    + (f"<div class='qc-s'>👤 {html.escape(c['owner'])}</div>" if c["owner"] else "")
+                    + _who_html(c, (a.house if a.valid else "")) 
                     + (f"<div class='qc-s'>{' · '.join(bits)}</div>" if bits else "") + c["lines"],
                     unsafe_allow_html=True)
         _actions(shown, directions or "https://www.google.com/maps/dir/?api=1&destination="

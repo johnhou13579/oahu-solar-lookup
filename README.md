@@ -30,9 +30,10 @@ After that, searching makes **no network requests**.
 | Map tiles | OpenStreetMap / Esri World Imagery | map background only |
 
 From the permit records only the **contractor business name** is stored. Applicant, owner and planmaker
-names are not imported. The one exception is shown, not stored: when the City's DPP page puts a name at the
-start of a permit description ("SOARES, ETHEL - New Solar …"), Quick Check and Sunrun Homes show it on that
-home's card (👤) while you look at it. It is kept only in the app's one-day memory cache, never in a database.
+names are not imported. The one exception is shown, not stored: Quick Check and Sunrun Homes show a checked
+home's **current owners of record** from the City property page's Owners tab (👤). If the solar-era permit was
+filed under a different name, a small note says so ("2016 permit under … — sold since?"). Names are kept only
+in the app's one-day memory cache, never in a database.
 
 ## What the app does
 

@@ -151,7 +151,9 @@ def _check(rows: pd.DataFrame, where=None):
 
     def fetch(tmk):
         add_script_run_ctx(None, ctx)
-        return Q._dpp_by_tmk(tmk)
+        permits_d, url = Q._dpp_by_tmk(tmk)
+        Q._dpp_owners(url)  # current owners, fetched now so the list shows them without waiting
+        return permits_d, url
 
     with ThreadPoolExecutor(WORKERS) as pool:
         futs = {pool.submit(fetch, t): t for t in tmks}
@@ -459,7 +461,7 @@ def _home_dict(r, has_dist: bool) -> dict:
         "spot": getattr(r, "spot", "lot"),
         "meta": _pitch(r, with_status=False) + (f" · {place}" if place else ""),
         "verdict": c["verdict"] if c else None,
-        "owner": (c or {}).get("owner", ""),
+        **dict(zip(("owner", "owner_note"), Q.who(c, r.house, bool(r.shared_parcel)) if c else ("", ""))),
         "dist": f"{r.dist:.2f} mi" if has_dist and pd.notna(getattr(r, "dist", None)) else "",
         "go": _maps_link(r),
         "city": (F.city_button(url) if url else

@@ -153,6 +153,7 @@ list.innerHTML = H.length ? H.map((h, i) => `
       <div class="addr"><span class="n">${{i + 1}}</span>${{esc(h.addr)}} <span class="dist">${{h.dist || ""}}</span></div>
       <div class="meta">${{esc(h.meta)}}</div>
       ${{h.owner ? `<div class="meta">👤 ${{esc(h.owner)}}</div>` : ""}}
+      ${{h.owner_note ? `<div class="meta" style="color:#888;font-size:11.5px">${{esc(h.owner_note)}}</div>` : ""}}
       <div class="st" style="color:${{h.status === "todo" ? "#777" : S[h.status][0]}}">${{esc(h.verdict || S[h.status][2])}}</div>
       <div class="btns">
         <button data-copy="${{esc(h.addr)}}">📋 Copy</button>

@@ -6,6 +6,10 @@ maxUploadSize = 50
 [browser]
 gatherUsageStats = false
 
+[client]
+# Hide the developer menu (and, on Streamlit Cloud, as much of its toolbar as it allows)
+toolbarMode = "minimal"
+
 [theme]
 primaryColor = "#1565c0"
 

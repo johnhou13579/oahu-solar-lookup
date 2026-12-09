@@ -350,8 +350,14 @@ def brand_page():
     st.markdown(Q.CSS + CSS, unsafe_allow_html=True)
     st.markdown("### ⭐ " + " / ".join(b.title() for b in C.YOUR_BRANDS) + " Homes")
     df = brand_homes(tuple(C.YOUR_BRANDS), B.version())
-    mode = st.segmented_control("Search by", ["Area", "Radius"], key="sr_mode", default="Area",
+    mode = st.segmented_control("Search by", ["Area", "Radius", "📌 Saved"], key="sr_mode", default="Area",
                                 label_visibility="collapsed")
+    if mode == "📌 Saved":
+        st.caption("Every home a battery check finds with **no battery** is saved here automatically. It's kept "
+                   "in this phone's browser, so it stays even when the app restarts (another phone or computer "
+                   "has its own list). ✓ Knocked marks it done; ⬇ CSV downloads the list.")
+        F.render([], None, route=False, sig="saved", saved_view=True)
+        return
     if mode == "Radius":
         how = st.segmented_control("Center", ["Address / street", "📍 Tap map"], key="sr_how",
                                    default="Address / street", label_visibility="collapsed")

@@ -8,3 +8,8 @@ gatherUsageStats = false
 
 [theme]
 primaryColor = "#1565c0"
+
+[global]
+# Don't cache large messages for re-use: the map + list message changes on almost every tap, and a reused-message
+# miss shows "Connection error: Cached ForwardMsg MISS" on the phone.
+minCachedMessageSize = 1000000000

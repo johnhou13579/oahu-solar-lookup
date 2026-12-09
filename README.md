@@ -64,7 +64,9 @@ in the app's one-day memory cache, never in a database.
   the map (📍 jumps the map to your location), nearest first. Results show as a map with a scrolling list (stacked on a phone, list on the left on a
   desktop): tap a home to find its dot, tap a dot to find the home. One color key (🟢 no battery — knock,
   🔴 has battery, grey not checked, dark grey couldn't read, 🟣 no solar found) colors the dots and the list, and tapping a color hides
-  or shows it. **Check next 25 unchecked** keeps your zoom and scroll. Every home shows 📋 Copy, 🏛 City permits and
+  or shows it. **Check next 25 unchecked** keeps your zoom and scroll. Every home a check finds with **no battery** is saved
+  automatically to **📌 Saved** (in that browser, so it survives restarts of the hosted app), with ✓ Knocked,
+  ✕ Remove and ⬇ CSV. Every home shows 📋 Copy, 🏛 City permits and
   🧭 Directions without opening it. Map dots mark the center of each lot (the City's address points
   are also lot centers), so Directions use the street address instead. Homes whose permit names a
   subcontractor instead of Sunrun/Vivint are not listed.

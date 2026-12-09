@@ -21,6 +21,11 @@ def _token(pw: str) -> str:
 def require_password() -> None:
     pw = os.environ.get("APP_PASSWORD", "")
     if not pw:
+        try:  # Streamlit Community Cloud: Settings → Secrets → APP_PASSWORD = "..."
+            pw = str(st.secrets.get("APP_PASSWORD", ""))
+        except Exception:
+            pw = ""
+    if not pw:
         return
     good = _token(pw)
     if st.session_state.get("_authed") or hmac.compare_digest(st.context.cookies.get(COOKIE, ""), good):

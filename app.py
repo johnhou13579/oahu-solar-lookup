@@ -10,6 +10,11 @@ from oahu_solar.ui.gate import require_password  # noqa: E402
 require_password()  # only when APP_PASSWORD is set (hosted online)
 
 if not C.PERMITS_DB.exists():
+    from oahu_solar.unpack import unpack_shipped_data  # hosted copy: databases ship packed in deploy/data
+    with st.spinner("First start: unpacking the permit data (about a minute)…"):
+        unpack_shipped_data()
+
+if not C.PERMITS_DB.exists():
     st.title(C.APP_TITLE)
     st.error("The permit database has not been built yet.")
     st.code("source .venv/bin/activate\npython scripts/ingest.py", language="bash")

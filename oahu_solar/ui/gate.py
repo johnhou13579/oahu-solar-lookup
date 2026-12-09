@@ -18,6 +18,16 @@ def _token(pw: str) -> str:
     return hashlib.sha256(("oahu-solar-lookup:" + pw).encode()).hexdigest()
 
 
+def _remember(good: str) -> None:
+    """Try to keep this browser signed in for a year. Best effort: if the browser refuses the cookie (some hosts
+    wrap the app in frames), you're still in for this visit and simply get asked again next time."""
+    import streamlit.components.v1 as components
+    components.html(f"""<script>
+const c = "{COOKIE}={good}; Max-Age=31536000; Path=/; SameSite=None; Secure";
+for (const w of [window.parent, window.top]) {{ try {{ w.document.cookie = c; }} catch (e) {{}} }}
+</script>""", height=0)
+
+
 def require_password() -> None:
     pw = os.environ.get("APP_PASSWORD", "")
     if not pw:
@@ -25,25 +35,23 @@ def require_password() -> None:
             pw = str(st.secrets.get("APP_PASSWORD", ""))
         except Exception:
             pw = ""
+    pw = pw.strip()
     if not pw:
         return
     good = _token(pw)
     if st.session_state.get("_authed") or hmac.compare_digest(st.context.cookies.get(COOKIE, ""), good):
         st.session_state["_authed"] = True
+        if st.session_state.pop("_remember", False):
+            _remember(good)
         return
     st.markdown("### ☀️ Oahu Solar Lookup")
     with st.form("login"):
         typed = st.text_input("Password", type="password")
         ok = st.form_submit_button("Open", type="primary", width="stretch")
     if ok:
-        if hmac.compare_digest(_token(typed), good):
-            st.session_state["_authed"] = True
-            import streamlit.components.v1 as components
-            # remember this browser for a year (the component frame shares the app's origin)
-            components.html(f"""<script>
-window.parent.document.cookie = "{COOKIE}={good}; Max-Age=31536000; Path=/; SameSite=Lax; Secure";
-setTimeout(() => window.parent.location.reload(), 150);
-</script>""", height=0)
-        else:
-            st.error("Wrong password.")
+        if hmac.compare_digest(_token(typed.strip()), good):
+            st.session_state["_authed"] = True   # in right away, no reload
+            st.session_state["_remember"] = True
+            st.rerun()
+        st.error("Wrong password.")
     st.stop()

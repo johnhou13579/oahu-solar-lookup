@@ -91,11 +91,12 @@ def brand_homes(brands: tuple[str, ...], buildings_version: float = 0.0) -> pd.D
     out["shared_parcel"] = (out["tmk"].map(per_tmk).fillna(1) > 1) | (out["unit"].fillna("") != "")
     # dots on the house, not the middle of the lot (see buildings.py); "lot" where we can't tell
     bl = B.load()
-    out["spot"] = "lot"
-    for i, r in out.iterrows():
-        pt = B.house_point(bl.get(r.tmk, []), r.house, r.unit or "", int(per_tmk.get(r.tmk, 1)))
-        if pt:
-            out.at[i, "lat"], out.at[i, "lon"], out.at[i, "spot"] = pt[0], pt[1], "house"
+    n_lot = per_tmk.to_dict()
+    pts = [B.house_point(bl.get(t, []), h, u or "", int(n_lot.get(t, 1)))
+           for t, h, u in zip(out["tmk"], out["house"], out["unit"])]
+    out["spot"] = ["house" if p else "lot" for p in pts]
+    out["lat"] = [p[0] if p else la for p, la in zip(pts, out["lat"])]
+    out["lon"] = [p[1] if p else lo for p, lo in zip(pts, out["lon"])]
     out["year"] = out["first_date"].fillna("").str[:4]
     out["brand"] = out["installer"].map(_brand_label)
     # area + ZIP from the DPP parcel address ("Honolulu / Hawaii Kai 96825")
@@ -434,7 +435,7 @@ def brand_page():
     F.render([_home_dict(r, "dist" in shown.columns) for r in shown.itertuples()], bounds,
              route=order == "Walking route", sig=sig)
     st.caption("Tap a home to find its dot; tap a dot to find the home. Dots sit on the house (City building "
-               "map); a dashed outline means the lot center, where the house couldn't be pinned down. "
+               "map); where it couldn't be pinned down the label says \"lot center\". "
                "🧭 Go uses the street address. Homes whose permit names a subcontractor instead of "
                + "/".join(b.title() for b in C.YOUR_BRANDS) + " aren't listed.")
     if go:
@@ -463,5 +464,5 @@ def _home_dict(r, has_dist: bool) -> dict:
         "go": _maps_link(r),
         "city": (F.city_button(url) if url else
                  f'<a href="/?a={urllib.parse.quote(r.display_address)}" target="_blank">🏛 Look up</a>'),
-        "details": (c["lines"] + "<hr style='margin:.4rem 0'>" + c["full"]) if c else "",
+        "details": c["lines"] if c else "",  # all other permits: 🏛 City
     }

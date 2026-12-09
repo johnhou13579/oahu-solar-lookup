@@ -15,11 +15,11 @@ from . import quick as Q
 
 # One meaning per color, used for the dots, the list and the key.
 STATUSES = {  # key: (color, short label for the key, status line)
-    "nobat": ("#2e7d32", "No battery — knock", "No battery on record"),
-    "todo": ("#ff9800", "Not checked", "Battery not checked yet"),
-    "bat": ("#1565c0", "Has battery", "Battery on record"),
-    "nosolar": ("#9e9e9e", "No solar found", "No solar wording on the City site"),
-    "err": ("#6d4c41", "Couldn't read", "Couldn't read the City site — try again"),
+    "nobat": ("#2e7d32", "No battery — knock", "No battery on record"),     # green
+    "bat": ("#d32f2f", "Has battery", "Battery on record"),                  # red
+    "todo": ("#a8a8a8", "Not checked", "Battery not checked yet"),          # grey
+    "err": ("#424242", "Couldn't read", "Couldn't read the City site — try again"),  # dark grey
+    "nosolar": ("#8e24aa", "No solar found", "No solar wording on the City site"),   # purple
 }
 EMOJI_TO_STATUS = {None: "todo", "☀️": "nobat", "🔋": "bat", "⚪": "nosolar", "⚠️": "err"}
 
@@ -114,11 +114,10 @@ if (D.route && H.length > 1)
   L.polyline(H.filter(h => h.lat != null).map(h => [h.lat, h.lon]),
              {{color: "#ff9800", weight: 3, opacity: .7, dashArray: "6 6"}}).addTo(map);
 
-const base = h => h.spot === "lot" ? {{color: "#333", weight: 2, dashArray: "3 3"}}
-                                    : {{color: "#fff", weight: 2, dashArray: null}};
+const base = h => ({{color: "#fff", weight: 2, dashArray: null}});  // color = status only
 const marks = H.map((h, i) => {{
   if (h.lat == null) return null;
-  // dots we couldn't put on a building sit at the lot center: dashed dark outline
+  // dots we couldn't put on a building sit at the lot center (said in the label, not the color)
   const m = L.circleMarker([h.lat, h.lon], {{radius: 8, fillOpacity: .95, fillColor: S[h.status][0],
                                              ...base(h)}}).addTo(map);
   m.bindTooltip(h.addr + (h.spot === "lot" ? " (lot center)" : ""), {{direction: "top"}});
@@ -135,7 +134,7 @@ const Loc = L.Control.extend({{onAdd() {{
     navigator.geolocation.getCurrentPosition(p => {{
       const ll = [p.coords.latitude, p.coords.longitude];
       if (window._me) window._me.setLatLng(ll);
-      else window._me = L.circleMarker(ll, {{radius: 7, color: "#fff", weight: 3, fillColor: "#d32f2f", fillOpacity: 1}})
+      else window._me = L.circleMarker(ll, {{radius: 7, color: "#fff", weight: 3, fillColor: "#1e88e5", fillOpacity: 1}})
         .addTo(map).bindTooltip("You");
       map.setView(ll, Math.max(map.getZoom(), 17));
     }}, () => alert("Couldn't get your location. On a phone this needs the https link."),
@@ -154,7 +153,7 @@ list.innerHTML = H.length ? H.map((h, i) => `
       <div class="addr"><span class="n">${{i + 1}}</span>${{esc(h.addr)}} <span class="dist">${{h.dist || ""}}</span></div>
       <div class="meta">${{esc(h.meta)}}</div>
       ${{h.owner ? `<div class="meta">👤 ${{esc(h.owner)}}</div>` : ""}}
-      <div class="st" style="color:${{S[h.status][0] === "#9e9e9e" ? "#666" : S[h.status][0]}}">${{esc(h.verdict || S[h.status][2])}}</div>
+      <div class="st" style="color:${{h.status === "todo" ? "#777" : S[h.status][0]}}">${{esc(h.verdict || S[h.status][2])}}</div>
       <div class="btns">
         <button data-copy="${{esc(h.addr)}}">📋 Copy</button>
         ${{h.city}}

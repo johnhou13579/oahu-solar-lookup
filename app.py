@@ -5,10 +5,6 @@ from oahu_solar import config as C
 
 st.set_page_config(page_title=C.APP_TITLE, page_icon="☀️", layout="wide", initial_sidebar_state="auto")
 
-from oahu_solar.ui.gate import require_password  # noqa: E402
-
-require_password()  # only when APP_PASSWORD is set (hosted online)
-
 if not C.PERMITS_DB.exists():
     from oahu_solar.unpack import unpack_shipped_data  # hosted copy: databases ship packed in deploy/data
     with st.spinner("First start: unpacking the permit data (about a minute)…"):
@@ -19,6 +15,12 @@ if not C.PERMITS_DB.exists():
     st.error("The permit database has not been built yet.")
     st.code("source .venv/bin/activate\npython scripts/ingest.py", language="bash")
     st.stop()
+
+from oahu_solar.ui.gate import require_password  # noqa: E402
+from oahu_solar.ui.warm import warm_caches  # noqa: E402
+
+warm_caches()       # once per server start, in the background (while the password screen shows)
+require_password()  # only when APP_PASSWORD is set (hosted online)
 
 from oahu_solar.ui import brand, pages, quick  # noqa: E402
 

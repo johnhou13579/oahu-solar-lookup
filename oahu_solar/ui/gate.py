@@ -19,12 +19,37 @@ def _token(pw: str) -> str:
 
 
 def _remember(good: str) -> None:
-    """Try to keep this browser signed in for a year. Best effort: if the browser refuses the cookie (some hosts
-    wrap the app in frames), you're still in for this visit and simply get asked again next time."""
+    """Keep this browser signed in: a cookie, plus the browser's own storage. Streamlit Community Cloud's servers
+    don't pass cookies on to the app, so the storage copy is what brings you back in after a refresh."""
     import streamlit.components.v1 as components
     components.html(f"""<script>
 const c = "{COOKIE}={good}; Max-Age=31536000; Path=/; SameSite=None; Secure";
-for (const w of [window.parent, window.top]) {{ try {{ w.document.cookie = c; }} catch (e) {{}} }}
+for (const w of [window.parent, window.top]) {{
+  try {{ w.document.cookie = c; }} catch (e) {{}}
+  try {{ w.localStorage.setItem("{COOKIE}", "{good}"); }} catch (e) {{}}
+}}
+</script>""", height=0)
+
+
+def _sign_in_from_storage(bad: bool) -> None:
+    """On the password screen: if this browser saved a pass earlier, put it in the URL (?k=...) and reload once;
+    the server checks it and removes it from the URL. A pass that no longer works (password changed) is deleted
+    instead, so this can't loop."""
+    import streamlit.components.v1 as components
+    components.html(f"""<script>
+for (const w of [window.parent, window.top]) {{
+  try {{
+    const t = w.localStorage.getItem("{COOKIE}");
+    if ({str(bad).lower()}) {{ w.localStorage.removeItem("{COOKIE}"); continue; }}
+    const u = new URL(w.location.href);
+    if (t && !u.searchParams.has("k")) {{
+      u.searchParams.set("k", t);
+      // run the reload in the page's own context: this helper frame is sandboxed and may not navigate it
+      w.eval("location.replace(" + JSON.stringify(u.toString()) + ")");
+      break;
+    }}
+  }} catch (e) {{}}
+}}
 </script>""", height=0)
 
 
@@ -39,12 +64,17 @@ def require_password() -> None:
     if not pw:
         return
     good = _token(pw)
-    if st.session_state.get("_authed") or hmac.compare_digest(st.context.cookies.get(COOKIE, ""), good):
+    k = st.query_params.get("k")
+    if k is not None:
+        st.query_params.pop("k")  # never leave the pass in the address bar
+    if (st.session_state.get("_authed") or hmac.compare_digest(st.context.cookies.get(COOKIE, ""), good)
+            or (k is not None and hmac.compare_digest(k, good))):
         st.session_state["_authed"] = True
-        if st.session_state.pop("_remember", False):
+        if st.session_state.pop("_remember", False) or k is not None:
             _remember(good)
         return
     st.markdown("### ☀️ Oahu Solar Lookup")
+    _sign_in_from_storage(bad=k is not None)
     with st.form("login"):
         typed = st.text_input("Password", type="password")
         ok = st.form_submit_button("Open", type="primary", width="stretch")

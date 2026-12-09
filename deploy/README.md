@@ -26,3 +26,21 @@ Runs the app online so you can close the laptop and use it from the phone's brow
 * Code changes: commit and push; the app updates by itself.
 * New permit data: rebuild the local database (`python scripts/ingest.py`) or re-download buildings
   (`python -m oahu_solar.buildings`), then `./scripts/pack_data.sh`, commit and push.
+
+## Share between phone and laptop (optional, free)
+
+Create a free Supabase project, then in its **SQL Editor** run:
+
+```sql
+create table if not exists saved_homes (key text primary key, data jsonb not null,
+  status text not null default 'nobat', updated_at timestamptz default now());
+create table if not exists dpp_lookups (tmk text primary key, permits jsonb not null, url text,
+  owners jsonb, checked_at timestamptz not null default now());
+alter table saved_homes enable row level security;
+alter table dpp_lookups enable row level security;
+create policy "app" on saved_homes for all to anon using (true) with check (true);
+create policy "app" on dpp_lookups for all to anon using (true) with check (true);
+```
+
+Add `SUPABASE_URL` (Project URL) and `SUPABASE_KEY` (the anon / publishable key, never the secret one) to the
+app's Secrets. The Saved list and the battery-check results are then shared between devices.

@@ -157,6 +157,10 @@ def _permit_name(permits) -> tuple[str, str]:
 def _dpp_owners(url: str) -> list[tuple[str, str]]:
     """Current owners of record (City Owners tab). [] if it can't be read: a name is a nice-to-have, never a
     reason to fail a battery check."""
+    from .. import checks as K
+    saved = K.owners(url)  # read during an earlier area check
+    if saved is not None:
+        return saved
     try:
         return dpp.fetch_owners(url)
     except Exception:

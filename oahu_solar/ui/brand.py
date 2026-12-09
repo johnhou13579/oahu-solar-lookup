@@ -14,6 +14,7 @@ from folium.plugins import LocateControl
 from streamlit_folium import st_folium
 
 from .. import buildings as B
+from .. import checks as K
 from .. import config as C
 from .. import dpp
 from . import common as U
@@ -133,10 +134,44 @@ def _own_apps(r) -> set[str] | None:
 WORKERS = 6  # City permit pages fetched at once: fast, but gentle on the City's site
 
 
+def _apply(r, permits_d: list[dict], url: str | None, at: str | None = None) -> None:
+    """Colour one home from its lot's City permits (and remember its panels, page link and when it was read)."""
+    ss = st.session_state
+    if url:
+        ss.setdefault("sr_urls", {})[r.tmk] = url
+    if at:
+        ss.setdefault("sr_at", {})[r.property_key] = at
+    ps = [dpp.DPPPermit(**d) for d in permits_d]
+    own = _own_apps(r)
+    if own is not None:
+        ps = [p for p in ps if p.application_no in own]
+    ss.setdefault("sr_checked", {})[r.property_key] = (
+        "🔋" if any(p.mentions_battery for p in ps) else "☀️" if any(p.mentions_pv for p in ps) else "⚪")
+    # panels: the latest solar permit that states a count
+    counts = [dpp.panel_count(p.description) for p in ps if p.mentions_pv and p.status != "Permit revoked"]
+    counts = [c for c in counts if c]
+    if counts:
+        ss.setdefault("sr_panels", {})[r.property_key] = counts[-1]
+
+
+def _restore(rows: pd.DataFrame) -> None:
+    """Show earlier checks (this device's, or the other device's via sync) without asking the City again."""
+    done = st.session_state.setdefault("sr_checked", {})
+    force = st.session_state.setdefault("sr_force", set())
+    todo = [r for r in rows.itertuples() if r.property_key not in done and r.tmk and r.tmk not in force]
+    if not todo:
+        return
+    saved = K.get_many(r.tmk for r in todo)
+    for r in todo:
+        if r.tmk in saved:
+            g = saved[r.tmk]
+            _apply(r, g["permits"], g["url"], g["checked_at"])
+
+
 def _check(rows: pd.DataFrame, where=None):
     from concurrent.futures import ThreadPoolExecutor, as_completed
-    from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
     done = st.session_state.setdefault("sr_checked", {})
+    force = st.session_state.setdefault("sr_force", set())
     todo = [r for r in rows.itertuples() if r.property_key not in done]
     if not todo:
         return
@@ -145,44 +180,40 @@ def _check(rows: pd.DataFrame, where=None):
             done[r.property_key] = "⚠️"
     tmks = sorted({r.tmk for r in todo if r.tmk})  # condo units share one lot: fetch it once
     bar = (where or st).progress(0.0, text="Reading City permit descriptions…")
-    got: dict[str, list[dict] | None] = {}
-    urls = st.session_state.setdefault("sr_urls", {})  # City page link per lot, for the map popups
-    ctx = get_script_run_ctx()
+    got: dict[str, tuple[list[dict], str] | None] = {}
 
-    def fetch(tmk):
-        add_script_run_ctx(None, ctx)
-        permits_d, url = Q._dpp_by_tmk(tmk)
-        Q._dpp_owners(url)  # current owners, fetched now so the list shows them without waiting
+    def fetch(tmk):  # always a fresh read; saved so the area needn't be checked again
+        permits, url = dpp.fetch_permits_by_tmk(tmk)
+        permits_d = [p.__dict__ for p in permits]
+        try:
+            owners = dpp.fetch_owners(url)  # current owners, read now so the list shows them without waiting
+        except Exception:
+            owners = []
+        K.put(tmk, permits_d, url, owners)
         return permits_d, url
 
     with ThreadPoolExecutor(WORKERS) as pool:
         futs = {pool.submit(fetch, t): t for t in tmks}
         for i, f in enumerate(as_completed(futs)):
             try:
-                got[futs[f]], urls[futs[f]] = f.result()
+                got[futs[f]] = f.result()
             except Exception:
                 got[futs[f]] = None
             bar.progress((i + 1) / len(tmks), text=f"Checked {i + 1} of {len(tmks)}")
     bar.empty()
+    if force & set(tmks):  # re-checked lots: drop the copies held in memory
+        force -= set(tmks)
+        _card.clear()
+        Q._dpp_owners.clear()
 
+    now = K._now()
     for r in todo:
         if not r.tmk:
             continue
-        permits_d = got.get(r.tmk)
-        if permits_d is None:
+        if got.get(r.tmk) is None:
             done[r.property_key] = "⚠️"
             continue
-        ps = [dpp.DPPPermit(**d) for d in permits_d]
-        own = _own_apps(r)
-        if own is not None:
-            ps = [p for p in ps if p.application_no in own]
-        done[r.property_key] = ("🔋" if any(p.mentions_battery for p in ps)
-                                else "☀️" if any(p.mentions_pv for p in ps) else "⚪")
-        # panels: the latest solar permit that states a count
-        counts = [dpp.panel_count(p.description) for p in ps if p.mentions_pv and p.status != "Permit revoked"]
-        counts = [c for c in counts if c]
-        if counts:
-            st.session_state.setdefault("sr_panels", {})[r.property_key] = counts[-1]
+        _apply(r, *got[r.tmk], now)
 
 
 def _pitch(r, with_status: bool = True) -> str:
@@ -339,10 +370,14 @@ def _miles(lat, lon, lat0, lon0):
 
 @st.cache_data(ttl=24 * 3600, show_spinner=False)
 def _card(tmk: str, own: tuple[str, ...] | None) -> dict | None:
-    try:
-        permits_d, url = Q._dpp_by_tmk(tmk)
-    except Exception:
-        return None
+    g = K.get_many([tmk]).get(tmk)
+    if g:
+        permits_d, url = g["permits"], g["url"]
+    else:
+        try:
+            permits_d, url = Q._dpp_by_tmk(tmk)
+        except Exception:
+            return None
     return Q.build_card(permits_d, url, set(own) if own is not None else None)
 
 
@@ -366,6 +401,7 @@ def brand_page():
     st.markdown(Q.CSS + CSS, unsafe_allow_html=True)
     st.markdown("### ⭐ " + " / ".join(b.title() for b in C.YOUR_BRANDS) + " Homes")
     df = brand_homes(tuple(C.YOUR_BRANDS), B.version())
+    K.configure(_sync())
     mode = st.segmented_control("Search by", ["Area", "Radius", "📌 Saved"], key="sr_mode", default="Area",
                                 label_visibility="collapsed")
     if mode == "📌 Saved":
@@ -447,12 +483,28 @@ def brand_page():
         start = st.selectbox("I'm at / starting from", opts, key="sr_start", format_func=lambda k: labels[k])
         hits = _walk_order(hits, start)
 
+    _restore(hits)
     pending = hits[hits["property_key"].map(lambda k: _status(k) is None)]
     nxt = pending.head(PAGE)
     st.caption(f"{len(hits):,} homes · {len(pending):,} not checked yet"
                + (f" · showing the first {MAP_MAX:,}" if len(hits) > MAP_MAX else ""))
     go = st.button(f"🔋 Check next {len(nxt)} unchecked" + (" (nearest first)" if order == "Nearest" else "")
                    if len(nxt) else "✓ All checked", type="primary", width="stretch", disabled=not len(nxt))
+    at = st.session_state.get("sr_at", {})
+    seen = [at[k] for k in hits["property_key"] if k in at]
+    if seen:
+        c1, c2 = st.columns([3, 1], vertical_alignment="center")
+        c1.caption(f"💾 {len(seen):,} checked result{'s' if len(seen) != 1 else ''} saved (oldest: "
+                   f"{_ago(min(seen))}), so they show next time without checking again.")
+        if c2.button("🔄 Re-check", width="stretch", help="Forget the saved results for these homes and "
+                     "read the City's site again (25 at a time, with the Check button)"):
+            ss = st.session_state
+            keys = set(hits["property_key"])
+            ss["sr_force"] = ss.setdefault("sr_force", set()) | {t for t in hits["tmk"] if t}
+            for d in ("sr_checked", "sr_at", "sr_panels"):
+                for k in keys & set(ss.get(d, {})):
+                    del ss[d][k]
+            st.rerun()
     progress = st.empty()  # the check runs after the map is drawn, so the map stays on screen meanwhile
 
     shown = hits.head(MAP_MAX)
@@ -466,6 +518,15 @@ def brand_page():
     if go:
         _check(nxt, progress)
         st.rerun()
+
+
+def _ago(iso: str) -> str:
+    from datetime import datetime, timezone
+    try:
+        d = (datetime.now(timezone.utc) - datetime.fromisoformat(iso)).days
+    except ValueError:
+        return "earlier"
+    return "today" if d < 1 else "yesterday" if d < 2 else f"{d} days ago"
 
 
 def _home_dict(r, has_dist: bool) -> dict:

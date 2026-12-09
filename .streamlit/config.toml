@@ -1,5 +1,4 @@
 [server]
-enableWebsocketCompression = true
 headless = true
 port = 8501
 maxUploadSize = 50

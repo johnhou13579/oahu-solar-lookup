@@ -16,13 +16,14 @@ if not C.PERMITS_DB.exists():
     st.code("source .venv/bin/activate\npython scripts/ingest.py", language="bash")
     st.stop()
 
+# Import the pages here, on the main thread, before the background warm-up: map components (streamlit-folium)
+# register themselves on import, and a registration made from a background thread is lost (blank map).
+from oahu_solar.ui import brand, pages, quick  # noqa: E402
 from oahu_solar.ui.gate import require_password  # noqa: E402
 from oahu_solar.ui.warm import warm_caches  # noqa: E402
 
 warm_caches()       # once per server start, in the background (while the password screen shows)
 require_password()  # only when APP_PASSWORD is set (hosted online)
-
-from oahu_solar.ui import brand, pages, quick  # noqa: E402
 
 check = st.Page(quick.quick_page, title="Quick Check", icon="🔋", url_path="check", default=True)
 homes = st.Page(brand.brand_page, title="Sunrun Homes", icon="⭐", url_path="homes")

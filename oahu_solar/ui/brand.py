@@ -22,6 +22,7 @@ from . import fieldmap as F
 from . import quick as Q
 
 PAGE = 25          # homes per "Check next" tap
+ALL_MAX = 400      # most homes one "Check all" tap works through (it goes 25 at a time)
 MAP_MAX = 600      # most dots drawn on one map (phones slow down beyond this)
 _ZIP_RE = re.compile(r"\b(96\d{3})\s*$")
 
@@ -487,8 +488,26 @@ def brand_page():
     nxt = pending.head(PAGE)
     st.caption(f"{len(hits):,} homes · {len(pending):,} not checked yet"
                + (f" · showing the first {MAP_MAX:,}" if len(hits) > MAP_MAX else ""))
-    go = st.button(f"🔋 Check next {len(nxt)} unchecked" + (" (nearest first)" if order == "Nearest" else "")
-                   if len(nxt) else "✓ All checked", type="primary", width="stretch", disabled=not len(nxt))
+    ss = st.session_state
+    area = hashlib.md5("|".join(sorted(hits["property_key"])).encode()).hexdigest()[:12]
+    auto = ss.get("sr_auto")
+    if auto and (auto["area"] != area or not len(nxt) or auto["left"] <= 0):
+        auto = ss["sr_auto"] = None  # finished, or the search changed
+    if auto:
+        go = True
+        st.info(f"⏩ Checking all… {len(pending):,} left. The map fills in as each batch of {PAGE} finishes.")
+        if st.button("⏹ Stop", width="stretch"):
+            ss["sr_auto"] = None
+            st.rerun()
+    else:
+        b1, b2 = st.columns(2) if len(pending) > PAGE else (st.container(), None)
+        go = b1.button(f"🔋 Check next {len(nxt)}" + (" (nearest first)" if order == "Nearest" else "")
+                       if len(nxt) else "✓ All checked", type="primary", width="stretch", disabled=not len(nxt))
+        n_all = min(len(pending), ALL_MAX)
+        if b2 and b2.button(f"⏩ Check all {n_all:,}" if n_all == len(pending) else f"⏩ Check next {n_all:,}",
+                            width="stretch", help=f"Keeps checking {PAGE} at a time until done; ⏹ Stop any time"):
+            ss["sr_auto"] = {"area": area, "left": n_all}
+            st.rerun()
     at = st.session_state.get("sr_at", {})
     seen = [at[k] for k in hits["property_key"] if k in at]
     if seen:
@@ -504,6 +523,8 @@ def brand_page():
                 for k in keys & set(ss.get(d, {})):
                     del ss[d][k]
             st.rerun()
+    if ss.pop("sr_auto_err", False):
+        st.warning("Stopped checking: the City's site didn't answer for a whole batch. Try again in a few minutes.")
     progress = st.empty()  # the check runs after the map is drawn, so the map stays on screen meanwhile
 
     shown = hits.head(MAP_MAX)
@@ -516,6 +537,12 @@ def brand_page():
                + "/".join(b.title() for b in C.YOUR_BRANDS) + " aren't listed.")
     if go:
         _check(nxt, progress)
+        if auto:
+            res = [_status(k) for k in nxt["property_key"]]
+            auto["left"] -= len(nxt)
+            if res and all(r == "⚠️" for r in res):  # the City's site isn't answering: don't keep hammering it
+                ss["sr_auto"] = None
+                ss["sr_auto_err"] = True
         st.rerun()
 
 

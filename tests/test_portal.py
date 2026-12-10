@@ -34,3 +34,23 @@ def test_lot_only_permit_needs_single_home():
     idx = P.index({"permits": [P.parse(rec("[TMK: 91027018]  TADEVICH RESIDENCE - ADD (1) BATTERY STORAGE"))]})
     assert P.match(idx, "91027018", "91-100", only_home_on_lot=True)
     assert not P.match(idx, "91027018", "91-100")
+
+
+def test_shared_lots_and_units_resolved_by_application_number(monkeypatch):
+    import pandas as pd
+    from oahu_solar.ui import brand as Bd
+    permits = [P.parse(rec("(BP #1) [TMK: 11111111]  SMITH RESIDENCE - PV WITH BATTERY STORAGE") | {"Name": "A2021-01-0001"}),
+               P.parse(rec("[TMK: 22222222] 100 MAIN ST // Tesla Powerwall battery") | {"Name": "BP-2026-9"})]
+    monkeypatch.setattr(P, "load", lambda: {"permits": permits})
+    links = {"k1": {"A2021-01-0001"}, "11111111": {"A2021-01-0001"}}
+    monkeypatch.setattr(Bd, "_linked_apps", lambda keys=(), tmks=(): __import__("collections").defaultdict(
+        set, {k: links.get(k, set()) for k in list(keys) + list(tmks)}))
+    df = pd.DataFrame([
+        dict(property_key="k1", tmk="11111111", house="5", unit="", shared_parcel=True),   # the permit is linked to it
+        dict(property_key="k2", tmk="11111111", house="7", unit="", shared_parcel=True),   # linked to the other house
+        dict(property_key="u1", tmk="22222222", house="100", unit="201", shared_parcel=True),  # building permit, no unit
+        dict(property_key="s1", tmk="33333333", house="9", unit="", shared_parcel=False),  # nothing on the lot
+    ])
+    Bd._portal_status.clear()
+    bat, none = Bd._portal_status(df, 1.0)
+    assert set(bat) == {"k1"} and none == {"k2", "s1"}   # u1 stays for 🔋 Check

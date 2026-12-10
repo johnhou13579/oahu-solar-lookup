@@ -181,11 +181,6 @@ def _restore(rows: pd.DataFrame) -> None:
 
 
 @st.cache_data(show_spinner=False)
-def _portal_index(version: float) -> dict:
-    return P.index()
-
-
-@st.cache_data(show_spinner=False)
 def _portal_pulled(version: float) -> str:
     return P.load().get("pulled", "")
 
@@ -195,24 +190,82 @@ def _portal_version() -> float:
     return f.stat().st_mtime if f.exists() else 0.0
 
 
-def _portal(rows: pd.DataFrame) -> None:
-    """The City's permit search (all years, pulled ahead of time — see portal.py), so areas needn't be checked lot by
-    lot: a battery permit with the same TMK and house number -> 🔋; none -> ☀️ "no battery permit found".
-    Condo units are left for 🔋 Check (the permits don't name the unit), and so is a home on a shared lot whose
-    lot has a battery permit naming no house."""
-    idx = _portal_index(_portal_version())
+def _linked_apps(keys: list[str] = (), tmks: list[str] = ()) -> dict[str, set[str]]:
+    """Application numbers (A2021-04-0161) the open data ties to each home (keys) or to any home on each lot (tmks)."""
+    from collections import defaultdict
+    out, con = defaultdict(set), U.permits_con()
+    for vals, sql in ((list(keys), "SELECT pp.property_key, p.app_no FROM property_permits pp JOIN permits p USING (objectid) "
+                                   "WHERE pp.property_key IN ({})"),
+                      (list(tmks), "SELECT pr.geo_tmk, p.app_no FROM properties pr JOIN property_permits pp USING (property_key) "
+                                   "JOIN permits p USING (objectid) WHERE pr.geo_tmk IN ({})")):
+        for i in range(0, len(vals), 500):
+            part = vals[i:i + 500]
+            for k, a in con.execute(sql.format(",".join("?" * len(part))), part):
+                if a:
+                    out[k].add(a)
+    return out
+
+
+@st.cache_data(show_spinner=False)
+def _portal_status(_df: pd.DataFrame, version: float) -> tuple[dict, set]:
+    """Every home's answer from the City's permit search: ({key: battery permits}, {keys with none found}).
+    A permit belongs to a home when its TMK and house number match (or it's the lot's only home). On a lot with
+    several homes, or for a condo unit, a permit that doesn't say which home is tied to one by its application
+    number, through the open data's links; if it can't be tied to any home, the lot's homes stay for 🔋 Check."""
+    idx = P.index() if version else {}
     if not idx:
+        return {}, set()
+    lot: dict[str, list[dict]] = {}
+    for (t, _h), ps in idx.items():
+        lot.setdefault(t, []).extend(ps)
+    bat, none, hard = {}, set(), []
+    for r in _df.itertuples():
+        if not r.tmk:
+            continue
+        unit = bool(r.unit or "")
+        if not unit:
+            hit = P.match(idx, r.tmk, r.house, only_home_on_lot=not r.shared_parcel)
+            if hit:
+                bat[r.property_key] = hit
+                continue
+            if not (r.shared_parcel and idx.get((r.tmk, ""))):
+                none.add(r.property_key)
+                continue
+        if not lot.get(r.tmk):  # condo unit, no battery permit anywhere on the lot
+            none.add(r.property_key)
+            continue
+        hard.append(r)
+    own = _linked_apps(keys=[r.property_key for r in hard])
+    on_lot = _linked_apps(tmks=sorted({r.tmk for r in hard}))
+    for r in hard:
+        mine = [p for p in lot[r.tmk] if p["permit"] in own[r.property_key]]
+        if mine:
+            bat[r.property_key] = mine
+            continue
+        unit = bool(r.unit or "")
+        unclear = [p for p in lot[r.tmk] if p["permit"] not in on_lot[r.tmk]
+                   and (not p["house"] or (unit and p["house"] == P._house(r.house)))]
+        if not unclear:
+            none.add(r.property_key)
+    return bat, none
+
+
+def _portal(rows: pd.DataFrame, everyone: pd.DataFrame) -> None:
+    """Fill in battery status from the City's permit search (all years, pulled ahead of time — see portal.py), so
+    areas needn't be checked lot by lot: 🔋 battery permit / ☀️ none found; the few it can't settle stay grey."""
+    bat, none = _portal_status(everyone, _portal_version())
+    if not bat and not none:
         return
     ss = st.session_state
     new, bulk = ss.setdefault("sr_new", {}), ss.setdefault("sr_bulk", {})
+    force = ss.get("sr_force", ())
     for r in rows.itertuples():
         k = r.property_key
-        if k in new or k in bulk or (r.unit or "") or not r.tmk or r.tmk in ss.get("sr_force", ()):
+        if k in new or k in bulk or r.tmk in force:
             continue
-        hit = P.match(idx, r.tmk, r.house, only_home_on_lot=not r.shared_parcel)
-        if hit:
-            new[k] = hit
-        elif not (r.shared_parcel and idx.get((r.tmk, ""))):
+        if k in bat:
+            new[k] = bat[k]
+        elif k in none:
             bulk[k] = "☀️"
 
 
@@ -579,7 +632,7 @@ def brand_page():
         hits = _walk_order(hits, start)
 
     _restore(hits)
-    _portal(hits)
+    _portal(hits, df)
     pending = hits[hits["property_key"].map(lambda k: _status(k) is None)]
     nxt = pending.head(PAGE)
     st.caption(f"{len(hits):,} homes · {len(pending):,} not checked yet"
@@ -590,8 +643,7 @@ def brand_page():
         n_new = sum(k in st.session_state.get("sr_new", {}) for k in keys)
         n_none = sum(st.session_state.get("sr_bulk", {}).get(k) == "☀️" for k in keys)
         st.caption(f"🔋 Filled in from the City's permit search (all years, pulled {pulled[:10]}): "
-                   f"{n_new:,} with a battery permit · {n_none:,} with none found. Condo units and a few shared lots "
-                   "still need 🔋 Check.")
+                   f"{n_new:,} with a battery permit · {n_none:,} with none found.")
     ss = st.session_state
     area = hashlib.md5("|".join(sorted(hits["property_key"])).encode()).hexdigest()[:12]
     auto = ss.get("sr_auto")

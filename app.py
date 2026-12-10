@@ -18,7 +18,7 @@ if not C.PERMITS_DB.exists():
 
 # Import the pages here, on the main thread, before the background warm-up: map components (streamlit-folium)
 # register themselves on import, and a registration made from a background thread is lost (blank map).
-from oahu_solar.ui import brand, pages, quick  # noqa: E402
+from oahu_solar.ui import arcadia_page, brand, pages, quick  # noqa: E402
 from oahu_solar.ui.gate import require_password  # noqa: E402
 from oahu_solar.ui.warm import warm_caches  # noqa: E402
 
@@ -27,6 +27,7 @@ require_password()  # only when APP_PASSWORD is set (hosted online)
 
 check = st.Page(quick.quick_page, title="Quick Check", icon="🔋", url_path="check", default=True)
 homes = st.Page(brand.brand_page, title="Sunrun Homes", icon="⭐", url_path="homes")
+arcadia = st.Page(arcadia_page.arcadia_page, title="Arcadia, CA", icon="🌴", url_path="arcadia")
 lookup = st.Page(pages.lookup_page, title="Bulk Lookup", icon="🔎", url_path="lookup")
 saved = st.Page(pages.saved_page, title="Saved Properties", icon="📋", url_path="saved")
 lists = st.Page(pages.lists_page, title="Lists", icon="🗂️", url_path="lists")
@@ -34,5 +35,5 @@ history = st.Page(pages.history_page, title="Search History", icon="🕘", url_p
 data = st.Page(pages.data_page, title="Data & Backup", icon="🗄️", url_path="data")
 st.session_state["_pages"] = {"lookup": lookup}
 
-nav = st.navigation([check, homes, lookup, saved, lists, history, data], position="top")
+nav = st.navigation([check, homes, arcadia, lookup, saved, lists, history, data], position="top")
 nav.run()

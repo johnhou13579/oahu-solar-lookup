@@ -16,3 +16,4 @@ data/*.db-*
 .DS_Store
 data/app.log
 *.log
+data/arcadia/

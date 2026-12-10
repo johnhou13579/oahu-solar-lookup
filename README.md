@@ -168,3 +168,12 @@ samples/                    sample_addresses.txt / .csv (real Oahu addresses for
   notes and building/unit forms, but about 0.8% of property addresses remain irregular.
 * Map locations are parcel centroids. On shared parcels such as condos they are marked *Approximate*,
   and properties with no usable TMK are left off the map.
+
+## Arcadia, CA (separate section)
+
+The **🌴 Arcadia, CA** page lists every home with a residential solar permit in the City of Arcadia's monthly permit
+reports (2019 – today), green when no battery permit is on record and red when one is, with the installer named
+(⭐ Sunrun / Vivint). Filter by street and installer; the map's search box finds any address. Built by
+`python -m oahu_solar.arcadia` (downloads the city's PDFs, places homes with LA County's parcel and building maps
+and, for a few, the US Census geocoder); `scripts/pack_data.sh` ships the result as `deploy/data/arcadia.sqlite`.
+Owner names in the reports are not kept. "No battery permit on record" is not proof there is no battery.

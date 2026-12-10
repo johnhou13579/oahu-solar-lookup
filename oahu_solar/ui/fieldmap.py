@@ -212,7 +212,8 @@ const marks = H.map((h, i) => {{
   // dots we couldn't put on a building sit at the lot center (said in the label, not the color)
   const m = L.circleMarker([h.lat, h.lon], {{radius: 8, fillOpacity: .95, fillColor: S[h.status][0],
                                              ...base(h)}}).addTo(map);
-  m.bindTooltip(h.addr + (h.spot === "lot" ? " (lot center)" : ""), {{direction: "top"}});
+  m.bindTooltip(h.addr + (h.spot === "lot" ? " (lot center)" : h.spot === "street" ? " (approximate)" : ""),
+                {{direction: "top"}});
   m.on("click", () => select(i, "map"));
   return m;
 }});

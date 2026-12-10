@@ -14,7 +14,7 @@ import streamlit as st
 
 from .. import arcadia as A
 from . import fieldmap as F
-from .brand import _sync
+from .brand import _sync, _visits_view
 
 # The city's EDGE permit portal (Tyler EnerGov): a public permit search, opened with the home's address filled in
 EDGE = "https://arcadiaca-energovpub.tylerhost.net/Apps/SelfService#/search?m=2&fm=2&ps=50&pn=1&em=true&st="
@@ -85,16 +85,19 @@ def arcadia_page():
         st.info("The Arcadia data hasn't been built yet. On the Mac: `python -m oahu_solar.arcadia`")
         return
     df, meta = _homes(str(path), path.stat().st_mtime)
-    q = st.text_input("Search", key="ar_q", label_visibility="collapsed",
-                      placeholder="Street, address or owner — e.g. Santa Anita, 1032 Hampton Rd (blank = all of Arcadia)")
     c1, c2 = st.columns(2)
-    show = c1.segmented_control("Show", ["No battery", "All solar"], key="ar_show", default="No battery",
+    show = c1.segmented_control("Show", ["No battery", "All solar", "📅 Visits"], key="ar_show", default="No battery",
                                 label_visibility="collapsed")
+    if show == "📅 Visits":
+        _visits_view(arcadia=True)
+        return
     counts = df["installer"].replace("", "Installer not listed").value_counts()
     opts = ["All installers"] + [b for b in BRANDS if b in counts] + [i for i in counts.index if i not in BRANDS]
     inst = c2.selectbox("Installer", opts, key="ar_inst", label_visibility="collapsed",
                         format_func=lambda i: i if i == "All installers" else
                         f"{'⭐ ' if i in BRANDS else ''}{i} ({counts[i]})")
+    q = st.text_input("Search", key="ar_q", label_visibility="collapsed",
+                      placeholder="Street, address or owner — e.g. Santa Anita, 1032 Hampton Rd (blank = all of Arcadia)")
     hits = df
     if q.strip():
         n = re.sub(r"[^A-Z0-9 ]", "", q.upper()).strip()

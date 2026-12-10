@@ -725,24 +725,25 @@ def _visit_rows(sync: dict) -> list[dict]:
         return json.loads(r.read())
 
 
-def _visits_view() -> None:
+def _visits_view(arcadia: bool = False) -> None:
+    """Door-knock history by day: Oahu homes, or with arcadia=True the Arcadia ones (keys "arc:…", local time there)."""
     from collections import Counter, defaultdict
     from datetime import date, datetime
     from zoneinfo import ZoneInfo
     sync = _sync()
     if not sync:
         st.info("The visit history needs the phone/laptop sync (Supabase), which the hosted app has. "
-                "Here, ✓ Knocked / 🚪 Not home / ✋ Not interested still show on the Area and Radius maps.")
+                "Here, ✓ Knocked / 🚪 Not home / ✋ Not interested still show on the map.")
         return
     c1, c2 = st.columns([4, 1], vertical_alignment="center")
     if c2.button("🔄 Refresh", width="stretch"):
         _visit_rows.clear()
     try:
-        rows = [r for r in _visit_rows(sync) if not r["key"].startswith("arc:") and r["data"].get("visits")]
+        rows = [r for r in _visit_rows(sync) if r["key"].startswith("arc:") == arcadia and r["data"].get("visits")]
     except Exception:
         st.warning("Couldn't reach the sync just now. Try 🔄 Refresh in a moment.")
         return
-    hi = ZoneInfo("Pacific/Honolulu")
+    hi = ZoneInfo("America/Los_Angeles" if arcadia else "Pacific/Honolulu")
     day_of = lambda iso: datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(hi).date()
     by_day: dict = defaultdict(dict)  # day -> {key: that day's last outcome}
     for r in rows:
@@ -757,9 +758,10 @@ def _visits_view() -> None:
         n, d = Counter(by_day[o].values()), date.fromisoformat(o)
         return (f"{d:%a %b} {d.day} — {len(by_day[o])} door{'s' if len(by_day[o]) != 1 else ''} ("
                 + ", ".join(f"{n[k]} {w}" for k, w in words.items() if n[k]) + ")")
-    pick = c1.selectbox("Day", opts, format_func=label, label_visibility="collapsed", key="sr_vday")
+    pick = c1.selectbox("Day", opts, format_func=label, label_visibility="collapsed",
+                     key="ar_vday" if arcadia else "sr_vday")
     if not rows:
-        st.caption("Nothing logged yet. On the Area or Radius map, tap ✓ Knocked, 🚪 Not home or ✋ Not interested "
+        st.caption("Nothing logged yet. On the " + ("map" if arcadia else "Area or Radius map") + ", tap ✓ Knocked, 🚪 Not home or ✋ Not interested "
                    "on a home; each tap is kept here by day.")
         return
     pick_rows = come_back if pick == "back" else [r for r in rows if r["key"] in by_day[pick]]
@@ -770,7 +772,8 @@ def _visits_view() -> None:
                [max(h["lat"] for h in geo), max(h["lon"] for h in geo)]] if geo else None)
     st.caption("In the order you visited. Dot colors: teal knocked, orange not home, brown not interested. "
                "Change a home's outcome right here; tapping the same button again takes it back.")
-    F.render(homes, bounds, route=False, sig=f"visits-{pick}", sync=sync)
+    F.render(homes, bounds, route=False, sig=f"visits-{'arc-' if arcadia else ''}{pick}", sync=sync,
+             place="Arcadia, CA" if arcadia else "HI")
 
 
 def _ago(iso: str) -> str:

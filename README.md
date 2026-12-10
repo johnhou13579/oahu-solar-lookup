@@ -180,4 +180,6 @@ reports (2019 – today), green when no battery permit is on record and red when
 (⭐ Sunrun / Vivint). Filter by street and installer; the map's search box finds any address. Built by
 `python -m oahu_solar.arcadia` (downloads the city's PDFs, places homes with LA County's parcel and building maps
 and, for a few, the US Census geocoder); `scripts/pack_data.sh` ships the result as `deploy/data/arcadia.sqlite`.
-Owner names in the reports are not kept. "No battery permit on record" is not proof there is no battery.
+The home card shows the owner named on the latest permit (it may have changed since). The same ✓ Knocked / 🚪 Not
+home / ✋ Not interested buttons work here, and **📅 Visits** (next to No battery / All solar) shows them day by day
+in California time, plus the "come back" list. "No battery permit on record" is not proof there is no battery.

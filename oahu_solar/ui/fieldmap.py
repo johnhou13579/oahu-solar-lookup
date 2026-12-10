@@ -33,12 +33,13 @@ def city_button(url: str) -> str:
 
 
 def render(homes: list[dict], bounds, route: bool, sig: str, height: int = 760,  # 760 fits a phone screen
-           saved_view: bool = False, sync: dict | None = None):
+           saved_view: bool = False, sync: dict | None = None, place: str = "HI", autosave: bool = True):
     """homes: dicts with key, addr, lat, lon, status, meta, verdict, dist, go, city (HTML), details (HTML).
 
     Every home shown with "no battery" is also kept in this browser's own storage (localStorage), so the Saved
     view (saved_view=True, homes ignored) can show them later, even after the hosted server restarts."""
     data = json.dumps({"homes": homes, "bounds": bounds, "route": route, "sig": sig, "saved_view": saved_view, "sync": sync,
+                       "place": place, "autosave": autosave,
                        "statuses": {k: [c, lab, line] for k, (c, lab, line) in STATUSES.items()}}
                       ).replace("</", "<\\/")
     qcss = Q.CSS.replace("<style>", "").replace("</style>", "")
@@ -85,6 +86,9 @@ html,body {{margin:0;height:100%;font:14px system-ui,-apple-system,sans-serif;co
 details {{margin-top:6px;font-size:12.5px}}
 summary {{color:#555;cursor:pointer}}
 .empty {{padding:20px;color:#777;text-align:center}}
+.find input {{width:150px;height:34px;border:2px solid #0003;border-radius:6px;padding:0 8px;font-size:16px;
+  background:#fff;box-sizing:border-box}}
+.pinw {{background:none;border:0;font-size:26px;line-height:28px}}
 .locate {{background:#fff;border:2px solid #0003;border-radius:6px;width:34px;height:34px;font-size:17px;cursor:pointer}}
 .leaflet-popup-content {{margin:9px 11px;font-size:13px}}
 .lblw {{background:none;border:0}}
@@ -152,8 +156,10 @@ async function boot() {{
                               [Math.max(...g.map(h => h.lat)), Math.max(...g.map(h => h.lon))]];
   }} else {{
     H = D.homes;
-    Saved.add(H.filter(h => h.status === "nobat")).catch(() => {{}});
-    Saved.remove(H.filter(h => h.status === "bat").map(h => h.key)).catch(() => {{}});
+    if (D.autosave) {{
+      Saved.add(H.filter(h => h.status === "nobat")).catch(() => {{}});
+      Saved.remove(H.filter(h => h.status === "bat").map(h => h.key)).catch(() => {{}});
+    }}
   }}
   main(H, note);
 }}
@@ -263,6 +269,48 @@ const Loc = L.Control.extend({{onAdd() {{
 }}}});
 new Loc({{position: "topleft"}}).addTo(map);
 
+// find an address: a home on the list jumps to its dot; any other address gets a pin, with the nearest dot named
+const norm = s => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+const ft = (a, b) => map.distance(a, b) * 3.281;
+const Find = L.Control.extend({{onAdd() {{
+  const f = L.DomUtil.create("form", "find");
+  f.innerHTML = `<input type="search" placeholder="Find address" enterkeyhint="search" aria-label="Find an address on the map">`;
+  L.DomEvent.disableClickPropagation(f); L.DomEvent.disableScrollPropagation(f);
+  const inp = f.querySelector("input");
+  f.onsubmit = async e => {{
+    e.preventDefault(); inp.blur();
+    const q = inp.value.trim(); if (!q) return;
+    const n = norm(q);
+    const i = H.findIndex(h => h.lat != null && norm(h.addr).startsWith(n));
+    if (i >= 0) {{ hidden.delete(H[i].status); store.setItem("fm_hidden", JSON.stringify([...hidden])); drawKey(); applyFilter();
+             select(i, "find"); map.setView([H[i].lat, H[i].lon], 18); return; }}
+    inp.disabled = true;
+    try {{
+      const c = map.getCenter();
+      const u = "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?f=json&maxLocations=1&sourceCountry=USA"
+        + "&location=" + c.lng + "," + c.lat + "&SingleLine=" + encodeURIComponent(/,/.test(q) ? q : q + ", " + D.place);
+      const r = await (await fetch(u)).json();
+      const hit = (r.candidates || [])[0];
+      if (!hit || hit.score < 80) {{ alert("Couldn't find that address."); return; }}
+      const ll = L.latLng(hit.location.y, hit.location.x);
+      let best = null;
+      H.forEach((h, j) => {{ if (h.lat != null && !hidden.has(h.status)) {{
+        const d = ft(ll, [h.lat, h.lon]); if (!best || d < best.d) best = {{d, j}}; }} }});
+      const near = best ? `<br><small>${{Math.round(best.d) < 1000 ? Math.round(best.d) + " ft" : (best.d / 5280).toFixed(1) + " mi"}}`
+        + ` from ${{esc(H[best.j].addr)}} (${{esc(S[H[best.j].status][1])}})</small>` : "";
+      window._pin?.remove();
+      window._pin = L.marker(ll, {{icon: L.divIcon({{className: "pinw", html: "📍", iconSize: [28, 28], iconAnchor: [14, 26]}}),
+                                  zIndexOffset: 2000}})
+        .addTo(map).bindTooltip(esc(hit.address.split(",")[0]) + near, {{permanent: true, direction: "top", offset: [0, -24]}});
+      window._pin.on("click", () => {{ window._pin.remove(); window._pin = null; }});
+      map.setView(ll, Math.max(map.getZoom(), 17));
+    }} catch (err) {{ alert("Address search isn't available right now."); }}
+    finally {{ inp.disabled = false; }}
+  }};
+  return f;
+}}}});
+new Find({{position: "topright"}}).addTo(map);
+
 // --- list --------------------------------------------------------------------------------------------
 const list = document.getElementById("list");
 list.innerHTML = H.length ? H.map((h, i) => `
@@ -319,7 +367,7 @@ function select(i, from) {{
     if (from === "list") map.panTo(m.getLatLng(), {{animate: true}});
     m.openTooltip();
   }}
-  if (from === "map" && it) list.scrollTo({{top: it.offsetTop - list.offsetTop - 6, behavior: "smooth"}});
+  if ((from === "map" || from === "find") && it) list.scrollTo({{top: it.offsetTop - list.offsetTop - 6, behavior: "smooth"}});
 }}
 const ss = JSON.parse(store.getItem("fm_sel") || "null");
 if (ss && ss.sig === D.sig && ss.i < H.length) select(ss.i, "restore");

@@ -11,6 +11,7 @@ import urllib.parse
 import folium
 import pandas as pd
 import streamlit as st
+from branca.element import MacroElement, Template
 from folium.plugins import LocateControl
 from streamlit_folium import st_folium
 
@@ -445,8 +446,36 @@ def _jump():
     st.session_state["sr_jump_err"] = "Couldn't find that on the map. Check the spelling, or just tap the map."
 
 
-def _pick_on_map(rad_mi: float):
-    """A map to tap the search center on. Returns (lat, lon) of the last tap, or None."""
+@st.cache_data(show_spinner=False)
+def _all_dots(_df: pd.DataFrame, version: float) -> str:
+    """Every placed home as [lat, lon, 0 no battery / 1 battery / 2 not settled], for the overview on the tap map."""
+    import json
+    bat, none = _portal_status(_df, version)
+    g = _df.dropna(subset=["lat", "lon"])
+    dots = [[round(a, 5), round(o, 5), 1 if k in bat else 0 if k in none else 2]
+            for a, o, k in zip(g["lat"], g["lon"], g["property_key"])]
+    dots.sort(key=lambda d: (1, 2, 0).index(d[2]))  # green (knock) drawn last, on top
+    return json.dumps(dots, separators=(",", ":"))
+
+
+class _Dots(MacroElement):
+    """All the homes as small dots, drawn on one canvas (fast with thousands); taps go through to the map."""
+    _template = Template("""{% macro script(this, kwargs) %}
+    (function () {
+      var r = L.canvas({padding: .5}), c = ["#2e7d32", "#d32f2f", "#a8a8a8"], d = {{ this.data }};
+      for (var i = 0; i < d.length; i++)
+        L.circleMarker([d[i][0], d[i][1]], {renderer: r, radius: 3.5, weight: 1, color: "#fff", fillColor: c[d[i][2]],
+                       fillOpacity: .9, interactive: false}).addTo({{ this._parent.get_name() }});
+    })();
+    {% endmacro %}""")
+
+    def __init__(self, data: str):
+        super().__init__()
+        self.data = data
+
+
+def _pick_on_map(rad_mi: float, df: pd.DataFrame):
+    """A map with every home on it, to tap the search center on. Returns (lat, lon) of the last tap, or None."""
     pt = st.session_state.get("sr_pt")
     zoom = (13 if rad_mi > 1 else 14) if pt else 10  # fixed zoom: a bigger radius shows as a bigger circle
     m = folium.Map(location=list(pt) if pt else [21.45, -157.98], zoom_start=zoom,
@@ -454,9 +483,10 @@ def _pick_on_map(rad_mi: float):
     if pt:
         folium.Circle(pt, radius=rad_mi * 1609.34, color="#ff8f00", weight=2, fill=True, fill_opacity=.08).add_to(m)
         folium.Marker(pt, icon=folium.Icon(color="orange", icon="star")).add_to(m)
+    _Dots(_all_dots(df, _portal_version())).add_to(m)
     LocateControl(auto_start=False, flyTo=True, keepCurrentZoomLevel=False,
                   strings={"title": "Show my location"}).add_to(m)
-    out = st_folium(m, height=340, use_container_width=True, returned_objects=["last_clicked"],
+    out = st_folium(m, height=420, use_container_width=True, returned_objects=["last_clicked"],
                      key=f"sr_pick_{rad_mi}_{pt}")  # new key = redraw when the radius or spot changes
     click = (out or {}).get("last_clicked")
     if click:
@@ -504,7 +534,7 @@ def _sync() -> dict | None:
 
 
 MODES = ["Radius", "Area", "📅 Visits"]
-HOWS = ["📍 Where I am", "Address / street", "👆 Tap map"]
+HOWS = ["👆 Tap map", "📍 Where I am", "Address / street"]
 
 # The phone's location, from the browser (it asks once for permission). Sends {lat, lon, acc, n} or {err, n}, where n
 # is the ask number, so 🔄 Update my location (n + 1) asks again and an old answer isn't mistaken for a new one.
@@ -592,7 +622,7 @@ def brand_page():
     me = None  # the phone's spot, when searching around it
     if mode == "Radius":
         how = st.segmented_control("Center", HOWS, key="sr_how",
-                                   **_default("sr_how", "📍 Where I am"), label_visibility="collapsed")
+                                   **_default("sr_how", "👆 Tap map"), label_visibility="collapsed")
         rad = st.segmented_control("Radius", list(RADII), key="sr_rad", **_default("sr_rad", "½ mi"), label_visibility="collapsed")
         rad_mi = RADII[rad or "½ mi"]
         pts = df.dropna(subset=["lat", "lon"]).copy()
@@ -617,9 +647,9 @@ def brand_page():
                           placeholder="Address or street to jump to (optional)")
             if st.session_state.get("sr_jump_err"):
                 st.warning(st.session_state["sr_jump_err"])
-            st.caption("Type an address, or tap 📍 (top-left of the map) to jump to where you are. "
-                       "Then tap the map to move the search spot.")
-            pt = _pick_on_map(rad_mi)
+            st.caption("🟢 no battery · 🔴 battery · grey not settled. Tap where you want to knock to list the "
+                       "homes around it below; 📍 (top-left) jumps to where you are.")
+            pt = _pick_on_map(rad_mi, df)
             if not pt:
                 return
             anchor, where = [pt], "the map pin"

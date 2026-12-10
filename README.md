@@ -60,10 +60,11 @@ in the app's one-day memory cache, never in a database.
   are included, with a "show my location" button and directions. Each home has a pitch line
   ("Vivint 2013 · 22 panels · 13 yrs old · no battery on record"), a **Copy address** button for looking
   it up in Terros, and a **Walking route** order: pick the home you're at, and the rest are ordered by
-  the shortest straight-line walk, drawn on the map. **Radius** mode, the one the page opens in, lists every
-  Sunrun/Vivint home within ¼–2 miles of **📍 where you are** (the phone's location, with a blue "You" dot;
-  🔄 Update my location after walking on), of an address, of a whole street (type just the street name), or
-  of a spot you tap on the map, nearest first. **Area** searches a street, neighborhood or ZIP. Results show as a map with a scrolling list (stacked on a phone, list on the left on a
+  the shortest straight-line walk, drawn on the map. **Radius** mode, the one the page opens in, starts on
+  **👆 Tap map**: a map of Oahu with every Sunrun/Vivint home already on it (🟢 no battery, 🔴 battery, grey not
+  settled), so you can see where they are before searching; tap a spot to list the homes within ¼–2 miles of it,
+  nearest first. Or search around **📍 where you are** (the phone's location, with a blue "You" dot; 🔄 Update my
+  location after walking on), an address, or a whole street (type just the street name). **Area** searches a street, neighborhood or ZIP. Results show as a map with a scrolling list (stacked on a phone, list on the left on a
   desktop): tap a home to find its dot, tap a dot to find the home. One color key (🟢 no battery — knock,
   🔴 has battery, grey not checked, dark grey couldn't read, 🟣 no solar found) colors the dots and the list, and tapping a color hides
   or shows it. **Check next 25 unchecked** keeps your zoom and scroll. Each no-battery home has **✓ Knocked** (teal),

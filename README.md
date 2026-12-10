@@ -65,8 +65,10 @@ in the app's one-day memory cache, never in a database.
   the map (📍 jumps the map to your location), nearest first. Results show as a map with a scrolling list (stacked on a phone, list on the left on a
   desktop): tap a home to find its dot, tap a dot to find the home. One color key (🟢 no battery — knock,
   🔴 has battery, grey not checked, dark grey couldn't read, 🟣 no solar found) colors the dots and the list, and tapping a color hides
-  or shows it. **Check next 25 unchecked** keeps your zoom and scroll. Each no-battery home has **✓ Knocked** (teal once
-  marked; tap again to undo), and ⬇ CSV downloads the homes shown. Check results are saved too
+  or shows it. **Check next 25 unchecked** keeps your zoom and scroll. Each no-battery home has **✓ Knocked** (teal),
+  **🚪 Not home** (orange — come back) and **✋ Not interested** (brown); tapping the same one again takes it back.
+  Every tap is kept with its time, and **📅 Visits** shows them day by day (Hawaii time) on a map, plus a
+  "come back" list of the homes nobody answered. ⬇ CSV downloads the homes shown. Check results are saved too
   (`data/checks.db`, a separate file a permit rebuild never touches), so an area checked once shows its colors
   next time without asking the City again; **🔄 Re-check** reads the City's site afresh. With `SUPABASE_URL` and
   `SUPABASE_KEY` set (tables `saved_homes` and `dpp_lookups`, see `deploy/README.md`), Knocked marks and the

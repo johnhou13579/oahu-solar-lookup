@@ -503,7 +503,7 @@ def _sync() -> dict | None:
     return {"url": url, "key": key} if url and key else None
 
 
-MODES = ["Area", "Radius"]
+MODES = ["Area", "Radius", "📅 Visits"]
 HOWS = ["Address / street", "📍 Tap map"]
 _URL = {"m": ("sr_mode", MODES), "q": ("sr_q", None), "how": ("sr_how", HOWS), "r": ("sr_rad", list(RADII)),
         "c": ("sr_center", None)}
@@ -559,6 +559,9 @@ def brand_page():
     K.configure(_sync())
     mode = st.segmented_control("Search by", MODES, key="sr_mode", **_default("sr_mode", "Area"),
                                 label_visibility="collapsed")
+    if mode == "📅 Visits":
+        _visits_view()
+        return
     if mode == "Radius":
         how = st.segmented_control("Center", HOWS, key="sr_how",
                                    **_default("sr_how", "Address / street"), label_visibility="collapsed")
@@ -709,6 +712,65 @@ def brand_page():
                 ss["sr_auto"] = None
                 ss["sr_auto_err"] = True
         st.rerun()
+
+
+@st.cache_data(ttl=20, show_spinner=False)
+def _visit_rows(sync: dict) -> list[dict]:
+    """Homes with a door-knock logged (✓ Knocked / 🚪 Not home / ✋ Not interested), from the synced table."""
+    import json
+    import urllib.request
+    req = urllib.request.Request(sync["url"] + "/rest/v1/saved_homes?select=key,status,data&data->visits=not.is.null",
+                                 headers={"apikey": sync["key"], "Authorization": "Bearer " + sync["key"]})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read())
+
+
+def _visits_view() -> None:
+    from collections import Counter, defaultdict
+    from datetime import date, datetime
+    from zoneinfo import ZoneInfo
+    sync = _sync()
+    if not sync:
+        st.info("The visit history needs the phone/laptop sync (Supabase), which the hosted app has. "
+                "Here, ✓ Knocked / 🚪 Not home / ✋ Not interested still show on the Area and Radius maps.")
+        return
+    c1, c2 = st.columns([4, 1], vertical_alignment="center")
+    if c2.button("🔄 Refresh", width="stretch"):
+        _visit_rows.clear()
+    try:
+        rows = [r for r in _visit_rows(sync) if not r["key"].startswith("arc:") and r["data"].get("visits")]
+    except Exception:
+        st.warning("Couldn't reach the sync just now. Try 🔄 Refresh in a moment.")
+        return
+    hi = ZoneInfo("Pacific/Honolulu")
+    day_of = lambda iso: datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(hi).date()
+    by_day: dict = defaultdict(dict)  # day -> {key: that day's last outcome}
+    for r in rows:
+        for v in r["data"]["visits"]:
+            by_day[day_of(v["at"]).isoformat()][r["key"]] = v["o"]
+    words = {"done": "knocked", "nothome": "not home", "noint": "not interested"}
+    come_back = [r for r in rows if r["status"] == "nothome"]
+    opts = ["back"] + sorted(by_day, reverse=True)
+    def label(o):
+        if o == "back":
+            return f"🚪 Come back — not home last time ({len(come_back)})"
+        n, d = Counter(by_day[o].values()), date.fromisoformat(o)
+        return (f"{d:%a %b} {d.day} — {len(by_day[o])} door{'s' if len(by_day[o]) != 1 else ''} ("
+                + ", ".join(f"{n[k]} {w}" for k, w in words.items() if n[k]) + ")")
+    pick = c1.selectbox("Day", opts, format_func=label, label_visibility="collapsed", key="sr_vday")
+    if not rows:
+        st.caption("Nothing logged yet. On the Area or Radius map, tap ✓ Knocked, 🚪 Not home or ✋ Not interested "
+                   "on a home; each tap is kept here by day.")
+        return
+    pick_rows = come_back if pick == "back" else [r for r in rows if r["key"] in by_day[pick]]
+    homes = [{**r["data"], "key": r["key"], "status": r["status"], "dist": ""} for r in pick_rows]
+    homes.sort(key=lambda h: h["visits"][-1]["at"])
+    geo = [h for h in homes if h.get("lat") is not None]
+    bounds = ([[min(h["lat"] for h in geo), min(h["lon"] for h in geo)],
+               [max(h["lat"] for h in geo), max(h["lon"] for h in geo)]] if geo else None)
+    st.caption("In the order you visited. Dot colors: teal knocked, orange not home, brown not interested. "
+               "Change a home's outcome right here; tapping the same button again takes it back.")
+    F.render(homes, bounds, route=False, sig=f"visits-{pick}", sync=sync)
 
 
 def _ago(iso: str) -> str:

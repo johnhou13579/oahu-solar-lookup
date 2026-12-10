@@ -21,7 +21,10 @@ STATUSES = {  # key: (color, short label for the key, status line)
     "err": ("#424242", "Couldn't read", "Couldn't read the City site — try again"),  # dark grey
     "nosolar": ("#8e24aa", "No solar found", "No solar wording on the City site"),   # purple
     "done": ("#00897b", "Knocked", "Knocked ✓"),                            # teal
+    "nothome": ("#ef6c00", "Not home — come back", "Not home — come back"),  # orange
+    "noint": ("#795548", "Not interested", "Not interested"),                # brown
 }
+VISITS = ("done", "nothome", "noint")  # what a door-knock can end in (kept with the time, for the day-by-day history)
 EMOJI_TO_STATUS = {None: "todo", "☀️": "nobat", "🔋": "bat", "⚪": "nosolar", "⚠️": "err"}
 
 _CITY_BTN = ("flex:1;padding:7px 2px;border:1px solid #ccc;border-radius:8px;background:#fff;color:#222;"
@@ -36,10 +39,10 @@ def render(homes: list[dict], bounds, route: bool, sig: str, height: int = 760, 
            sync: dict | None = None, place: str = "HI", knock: bool = True):
     """homes: dicts with key, addr, lat, lon, status, meta, verdict, dist, go, city (HTML), details (HTML).
 
-    knock: no-battery homes get a ✓ Knocked button. Knocked marks are kept in Supabase (sync) so phone and laptop share
-    them, else in this browser's own storage; either way they survive restarts of the hosted app."""
+    knock: no-battery homes get ✓ Knocked / 🚪 Not home / ✋ Not interested. Each tap is kept with its time in Supabase
+    (sync) so phone and laptop share them, else in this browser's own storage; either way they survive restarts."""
     data = json.dumps({"homes": homes, "bounds": bounds, "route": route, "sig": sig, "sync": sync,
-                       "place": place, "knock": knock,
+                       "place": place, "knock": knock, "visits": VISITS,
                        "statuses": {k: [c, lab, line] for k, (c, lab, line) in STATUSES.items()}}
                       ).replace("</", "<\\/")
     qcss = Q.CSS.replace("<style>", "").replace("</style>", "")
@@ -56,7 +59,9 @@ html,body {{margin:0;height:100%;font:14px system-ui,-apple-system,sans-serif;co
 .btns2 {{display:flex;gap:6px;margin-top:6px}}
 .btns2 button {{flex:1;padding:6px 2px;border:1px solid #ddd;border-radius:8px;background:#fafafa;color:#333;
         font:500 12.5px system-ui,sans-serif;cursor:pointer}}
-.item.done {{opacity:.55}}
+.item.visited {{opacity:.6}}
+.btns2 button.on {{background:#263238;color:#fff;border-color:#263238}}
+.last {{font-size:11.5px;color:#666;margin-top:2px}}
 .chip {{display:flex;align-items:center;gap:5px;padding:4px 9px;border:1px solid #ddd;border-radius:14px;
         background:#fff;font-size:12.5px;cursor:pointer;user-select:none}}
 .chip.off {{opacity:.38;text-decoration:line-through}}
@@ -108,36 +113,32 @@ const SK = "osl_saved";
 const localLoad = () => {{ try {{ return JSON.parse(LS.getItem(SK) || "{{}}"); }} catch (e) {{ return {{}}; }} }};
 const localKeep = o => {{ try {{ LS.setItem(SK, JSON.stringify(o)); }} catch (e) {{}} }};
 const SY = D.sync;
+const VIS = new Set(D.visits);
 const api = (q, opt = {{}}) => fetch(SY.url + "/rest/v1/saved_homes" + q, {{...opt, headers: {{apikey: SY.key,
   Authorization: "Bearer " + SY.key, "Content-Type": "application/json", ...(opt.headers || {{}})}}}})
   .then(r => {{ if (!r.ok) throw new Error("sync " + r.status); return r; }});
 const slim = h => ({{...h, dist: "", details: ""}});
-const keyIn = ks => "?key=in.(" + ks.map(k => '"' + String(k).replace(/"/g, "") + '"').join(",") + ")";
 const Saved = {{
-  async knocked() {{  // keys of the homes marked Knocked
-    const loc = localLoad();
-    if (!SY) return new Set(Object.keys(loc).filter(k => loc[k].status === "done"));
-    const mine = Object.values(loc).filter(h => h.status === "done");  // this device's marks from before sync
-    if (mine.length) await Saved.add(mine, true);
+  async marks() {{  // {{key: {{status, visits}}}} for the homes with a door-knock outcome
+    const loc = localLoad(), mine = Object.entries(loc).filter(([k, v]) => VIS.has(v.status));
+    if (!SY) return Object.fromEntries(mine.map(([k, v]) => [k, {{status: v.status, visits: v.visits || []}}]));
+    if (mine.length)  // this device's marks from before sync: move them up
+      await api("?on_conflict=key", {{method: "POST", headers: {{Prefer: "resolution=merge-duplicates,return=minimal"}},
+        body: JSON.stringify(mine.map(([k, v]) => ({{key: k, data: slim(v), status: v.status}})))}});
     if (Object.keys(loc).length) localKeep({{}});
-    return new Set((await (await api("?select=key&status=eq.done")).json()).map(x => x.key));
+    const rows = await (await api("?select=key,status,visits:data->visits&status=in.(" + [...VIS].join(",") + ")")).json();
+    return Object.fromEntries(rows.map(x => [x.key, {{status: x.status, visits: x.visits || []}}]));
   }},
-  async add(homes, withStatus = false) {{  // insert or refresh; never undoes "Knocked"
-    if (!homes.length) return;
-    if (!SY) {{
-      const sv = localLoad();
-      homes.forEach(h => sv[h.key] = {{...slim(h), savedAt: sv[h.key]?.savedAt || Date.now(),
-        status: (withStatus && h.status === "done") || sv[h.key]?.status === "done" ? "done" : "nobat"}});
-      return localKeep(sv);
-    }}
-    await api("?on_conflict=key", {{method: "POST", headers: {{Prefer: "resolution=merge-duplicates,return=minimal"}},
-      body: JSON.stringify(homes.map(h => withStatus ? {{key: h.key, data: slim(h), status: h.status === "done" ? "done" : "nobat"}}
-                                                    : {{key: h.key, data: slim(h)}}))}});
-  }},
-  async remove(keys) {{
-    if (!keys.length) return;
-    if (!SY) {{ const sv = localLoad(); keys.forEach(k => delete sv[k]); return localKeep(sv); }}
-    await api(keyIn(keys), {{method: "DELETE"}});
+  async visit(h, outcome) {{  // record a door-knock (outcome) or take back the last one (null); returns the new status
+    const visits = [...(h.visits || [])];
+    if (outcome) visits.push({{at: new Date().toISOString(), o: outcome}}); else visits.pop();
+    const status = outcome || (visits.length ? visits[visits.length - 1].o : "nobat");
+    const row = {{...slim(h), status, visits}};
+    if (!SY) {{ const sv = localLoad(); sv[h.key] = row; localKeep(sv); }}
+    else await api("?on_conflict=key", {{method: "POST", headers: {{Prefer: "resolution=merge-duplicates,return=minimal"}},
+      body: JSON.stringify([{{key: h.key, data: row, status}}])}});
+    h.visits = visits;
+    return status;
   }},
 }};
 
@@ -145,9 +146,9 @@ async function boot() {{
   let H = D.homes, note = "";
   if (D.knock) {{
     try {{
-      const k = await Saved.knocked();
-      H.forEach(h => {{ if (h.status === "nobat" && k.has(h.key)) h.status = "done"; }});
-    }} catch (e) {{ note = "⚠ couldn't load Knocked marks"; }}
+      const m = await Saved.marks();
+      H.forEach(h => {{ const v = m[h.key]; if (v && h.status === "nobat") {{ h.status = v.status; h.visits = v.visits; }} }});
+    }} catch (e) {{ note = "⚠ couldn't load your door-knock marks"; }}
   }}
   main(H, note);
 }}
@@ -207,7 +208,7 @@ const marks = H.map((h, i) => {{
 }});
 
 // house-number labels on the homes worth knocking, where they fit without covering each other
-const LABEL = new Set(["nobat", "done"]), LABEL_ZOOM = 16;
+const LABEL = new Set(["nobat", ...VIS]), LABEL_ZOOM = 16;
 const labels = H.map((h, i) => {{
   if (h.lat == null || !LABEL.has(h.status)) return null;
   const t = (h.addr.match(/^[0-9]+(?:-[0-9]+)?[A-Z]?(?= )/) || [h.addr])[0];
@@ -302,8 +303,10 @@ new Find({{position: "topright"}}).addTo(map);
 
 // --- list --------------------------------------------------------------------------------------------
 const list = document.getElementById("list");
-list.innerHTML = H.length ? H.map((h, i) => `
-  <div class="item ${{h.status === "done" ? "done" : ""}}" id="it${{i}}" data-i="${{i}}">
+const when = iso => new Date(iso).toLocaleString([], {{month: "short", day: "numeric", hour: "numeric", minute: "2-digit"}});
+const OUT = {{done: "✓ Knocked", nothome: "🚪 Not home", noint: "✋ Not interested"}};
+const itemHTML = (h, i) => `
+  <div class="item ${{VIS.has(h.status) ? "visited" : ""}}${{i === cur ? " sel" : ""}}" id="it${{i}}" data-i="${{i}}">
     <span class="dot" style="background:${{S[h.status][0]}}"></span>
     <div class="main">
       <div class="addr"><span class="n">${{i + 1}}</span>${{esc(h.addr)}} <span class="dist">${{h.dist || ""}}</span></div>
@@ -316,29 +319,33 @@ list.innerHTML = H.length ? H.map((h, i) => `
         ${{h.city}}
         <a href="${{esc(h.go)}}" target="_blank">🧭 Go</a>
       </div>
-      ${{D.knock && (h.status === "nobat" || h.status === "done") ? `<div class="btns2"><button data-done="${{esc(h.key)}}">`
-        + `${{h.status === "done" ? "↩ Not knocked" : "✓ Knocked"}}</button></div>` : ""}}
+      ${{D.knock && (h.status === "nobat" || VIS.has(h.status)) ? `<div class="btns2">`
+        + Object.entries(OUT).map(([o, lab]) => `<button data-visit="${{o}}" class="${{h.status === o ? "on" : ""}}"`
+          + ` title="${{h.status === o ? "Tap again to take it back" : ""}}">${{lab}}</button>`).join("") + `</div>` : ""}}
+      ${{h.visits && h.visits.length ? `<div class="last">Last: ${{OUT[h.visits[h.visits.length - 1].o]}} · `
+        + `${{when(h.visits[h.visits.length - 1].at)}}${{h.visits.length > 1 ? ` · ${{h.visits.length}} visits` : ""}}</div>` : ""}}
       ${{h.details ? `<details><summary>Permit details</summary>${{h.details}}</details>` : ""}}
     </div>
-  </div>`).join("") : `<div class="empty">No homes to show.</div>`;
+  </div>`;
+let cur = -1;
+list.innerHTML = H.length ? H.map(itemHTML).join("") : `<div class="empty">No homes to show.</div>`;
 
 list.addEventListener("click", e => {{
   const cp = e.target.closest("button[data-copy]");
   if (cp) return copy(cp);
-  const dn = e.target.closest("button[data-done]");
-  if (dn) {{
-    const i = H.findIndex(h => h.key === dn.dataset.done), h = H[i];
-    const now = h.status === "done" ? "nobat" : "done";
-    (now === "done" ? Saved.add([{{...h, status: "done"}}], true) : Saved.remove([h.key])).then(() => {{
+  const vb = e.target.closest("button[data-visit]");
+  if (vb) {{
+    const i = +vb.closest(".item").dataset.i, h = H[i], was = h.status, o = vb.dataset.visit;
+    vb.disabled = true;
+    Saved.visit(h, was === o ? null : o).then(now => {{
       h.status = now;
-      document.getElementById("it" + i).classList.toggle("done", now === "done");
-      dn.textContent = now === "done" ? "↩ Not knocked" : "✓ Knocked";
+      document.getElementById("it" + i).outerHTML = itemHTML(h, i);
       marks[i]?.setStyle({{...base(h), fillColor: S[now][0], radius: i === cur ? 11 : 8}});
       const lm = labels[i];
-      if (lm) {{ const o = lm.options.icon.options;
-        lm.setIcon(L.divIcon({{...o, html: o.html.replace(S[now === "done" ? "nobat" : "done"][0], S[now][0])}})); }}
+      if (lm) {{ const op = lm.options.icon.options;
+        lm.setIcon(L.divIcon({{...op, html: op.html.replace(S[was][0], S[now][0])}})); }}
       drawKey(); applyFilter(); placeLabels();
-    }}, () => alert("Couldn't save that change. Check your connection and try again."));
+    }}, () => {{ vb.disabled = false; alert("Couldn't save that. Check your connection and try again."); }});
     return;
   }}
   if (e.target.closest("a,button,form,details")) return;   // the buttons do their own thing
@@ -348,7 +355,6 @@ list.addEventListener("scroll", () => store.setItem("fm_scroll", JSON.stringify(
 const sc = JSON.parse(store.getItem("fm_scroll") || "null");
 if (sc && sc.sig === D.sig) list.scrollTop = sc.y;
 
-let cur = -1;
 function select(i, from) {{
   if (cur >= 0) {{
     document.getElementById("it" + cur)?.classList.remove("sel");

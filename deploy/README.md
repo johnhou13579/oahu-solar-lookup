@@ -43,4 +43,4 @@ create policy "app" on dpp_lookups for all to anon using (true) with check (true
 ```
 
 Add `SUPABASE_URL` (Project URL) and `SUPABASE_KEY` (the anon / publishable key, never the secret one) to the
-app's Secrets. The Saved list and the battery-check results are then shared between devices.
+app's Secrets. Knocked marks and the battery-check results are then shared between devices.

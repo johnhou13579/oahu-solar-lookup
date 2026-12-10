@@ -65,11 +65,11 @@ in the app's one-day memory cache, never in a database.
   the map (📍 jumps the map to your location), nearest first. Results show as a map with a scrolling list (stacked on a phone, list on the left on a
   desktop): tap a home to find its dot, tap a dot to find the home. One color key (🟢 no battery — knock,
   🔴 has battery, grey not checked, dark grey couldn't read, 🟣 no solar found) colors the dots and the list, and tapping a color hides
-  or shows it. **Check next 25 unchecked** keeps your zoom and scroll. Every home a check finds with **no battery** is saved
-  automatically to **📌 Saved**, with ✓ Knocked, ✕ Remove and ⬇ CSV. Check results are saved too
+  or shows it. **Check next 25 unchecked** keeps your zoom and scroll. Each no-battery home has **✓ Knocked** (teal once
+  marked; tap again to undo), and ⬇ CSV downloads the homes shown. Check results are saved too
   (`data/checks.db`, a separate file a permit rebuild never touches), so an area checked once shows its colors
   next time without asking the City again; **🔄 Re-check** reads the City's site afresh. With `SUPABASE_URL` and
-  `SUPABASE_KEY` set (tables `saved_homes` and `dpp_lookups`, see `deploy/README.md`), the Saved list and the
+  `SUPABASE_KEY` set (tables `saved_homes` and `dpp_lookups`, see `deploy/README.md`), Knocked marks and the
   check results are shared between devices; without them each device keeps its own. Every home shows 📋 Copy, 🏛 City permits and
   🧭 Directions without opening it. Map dots mark the center of each lot (the City's address points
   are also lot centers), so Directions use the street address instead. Homes whose permit names a

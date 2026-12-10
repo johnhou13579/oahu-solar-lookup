@@ -20,7 +20,7 @@ STATUSES = {  # key: (color, short label for the key, status line)
     "todo": ("#a8a8a8", "Not checked", "Battery not checked yet"),          # grey
     "err": ("#424242", "Couldn't read", "Couldn't read the City site — try again"),  # dark grey
     "nosolar": ("#8e24aa", "No solar found", "No solar wording on the City site"),   # purple
-    "done": ("#00897b", "Knocked", "Knocked ✓"),                            # teal (Saved list only)
+    "done": ("#00897b", "Knocked", "Knocked ✓"),                            # teal
 }
 EMOJI_TO_STATUS = {None: "todo", "☀️": "nobat", "🔋": "bat", "⚪": "nosolar", "⚠️": "err"}
 
@@ -33,14 +33,13 @@ def city_button(url: str) -> str:
 
 
 def render(homes: list[dict], bounds, route: bool, sig: str, height: int = 760,  # 760 fits a phone screen
-           saved_view: bool = False, sync: dict | None = None, place: str = "HI", autosave: bool = True,
-           battery: list[str] | None = None):
+           sync: dict | None = None, place: str = "HI", knock: bool = True):
     """homes: dicts with key, addr, lat, lon, status, meta, verdict, dist, go, city (HTML), details (HTML).
 
-    Every home shown with "no battery" is also kept in this browser's own storage (localStorage), so the Saved
-    view (saved_view=True, homes ignored) can show them later, even after the hosted server restarts."""
-    data = json.dumps({"homes": homes, "bounds": bounds, "route": route, "sig": sig, "saved_view": saved_view, "sync": sync,
-                       "place": place, "autosave": autosave, "battery": battery or [],
+    knock: no-battery homes get a ✓ Knocked button. Knocked marks are kept in Supabase (sync) so phone and laptop share
+    them, else in this browser's own storage; either way they survive restarts of the hosted app."""
+    data = json.dumps({"homes": homes, "bounds": bounds, "route": route, "sig": sig, "sync": sync,
+                       "place": place, "knock": knock,
                        "statuses": {k: [c, lab, line] for k, (c, lab, line) in STATUSES.items()}}
                       ).replace("</", "<\\/")
     qcss = Q.CSS.replace("<style>", "").replace("</style>", "")
@@ -115,13 +114,13 @@ const api = (q, opt = {{}}) => fetch(SY.url + "/rest/v1/saved_homes" + q, {{...o
 const slim = h => ({{...h, dist: "", details: ""}});
 const keyIn = ks => "?key=in.(" + ks.map(k => '"' + String(k).replace(/"/g, "") + '"').join(",") + ")";
 const Saved = {{
-  async load() {{
-    if (!SY) return localLoad();
-    const loc = localLoad();  // first time this device syncs: move its own list up, then forget it locally
-    if (Object.keys(loc).length) {{ await Saved.add(Object.values(loc), true); localKeep({{}}); }}
-    const out = {{}};
-    (await (await api("?select=key,data,status")).json()).forEach(x => out[x.key] = {{...x.data, status: x.status}});
-    return out;
+  async knocked() {{  // keys of the homes marked Knocked
+    const loc = localLoad();
+    if (!SY) return new Set(Object.keys(loc).filter(k => loc[k].status === "done"));
+    const mine = Object.values(loc).filter(h => h.status === "done");  // this device's marks from before sync
+    if (mine.length) await Saved.add(mine, true);
+    if (Object.keys(loc).length) localKeep({{}});
+    return new Set((await (await api("?select=key&status=eq.done")).json()).map(x => x.key));
   }},
   async add(homes, withStatus = false) {{  // insert or refresh; never undoes "Knocked"
     if (!homes.length) return;
@@ -140,34 +139,15 @@ const Saved = {{
     if (!SY) {{ const sv = localLoad(); keys.forEach(k => delete sv[k]); return localKeep(sv); }}
     await api(keyIn(keys), {{method: "DELETE"}});
   }},
-  async setStatus(key, status) {{
-    if (!SY) {{ const sv = localLoad(); if (sv[key]) sv[key].status = status; return localKeep(sv); }}
-    await api(keyIn([key]), {{method: "PATCH", body: JSON.stringify({{status}})}});
-  }},
 }};
 
 async function boot() {{
-  let H, note = "";
-  if (D.saved_view) {{
-    try {{ H = Object.values(await Saved.load()); note = SY ? "☁ synced" : "📱 this device only"; }}
-    catch (e) {{ H = Object.values(localLoad()); note = "⚠ couldn't reach sync — showing this device's list"; }}
-    // homes the City's permit search now shows with a battery permit come off the list
-    const bat = new Set(D.battery), gone = H.filter(h => bat.has(h.key)).map(h => h.key);
-    if (gone.length) {{
-      Saved.remove(gone).catch(() => {{}});
-      H = H.filter(h => !bat.has(h.key));
-      note += ` · ${{gone.length}} removed (battery permit found)`;
-    }}
-    H.sort((a, b) => (a.status === "done") - (b.status === "done") || a.addr.localeCompare(b.addr));
-    const g = H.filter(h => h.lat != null);
-    if (g.length) D.bounds = [[Math.min(...g.map(h => h.lat)), Math.min(...g.map(h => h.lon))],
-                              [Math.max(...g.map(h => h.lat)), Math.max(...g.map(h => h.lon))]];
-  }} else {{
-    H = D.homes;
-    if (D.autosave) {{
-      Saved.add(H.filter(h => h.status === "nobat")).catch(() => {{}});
-      Saved.remove(H.filter(h => h.status === "bat").map(h => h.key)).catch(() => {{}});
-    }}
+  let H = D.homes, note = "";
+  if (D.knock) {{
+    try {{
+      const k = await Saved.knocked();
+      H.forEach(h => {{ if (h.status === "nobat" && k.has(h.key)) h.status = "done"; }});
+    }} catch (e) {{ note = "⚠ couldn't load Knocked marks"; }}
   }}
   main(H, note);
 }}
@@ -183,7 +163,7 @@ function drawKey() {{
     `<span class="chip ${{hidden.has(k) ? "off" : ""}}" data-k="${{k}}"><span class="dot" style="background:${{c}}"></span>`
     + `${{lab}} <b>${{counts[k]}}</b></span>`).join("")
     + `<span class="chip" style="border:0;color:#888;cursor:default">tap to hide/show</span>`
-    + (D.saved_view && H.length ? `<span class="chip" id="csv">⬇ CSV</span>` : "")
+    + (H.length ? `<span class="chip" id="csv">⬇ CSV</span>` : "")
     + (note ? `<span class="chip" style="border:0;color:#888;cursor:default">${{note}}</span>` : "");
   const csv = document.getElementById("csv");
   if (csv) csv.onclick = () => {{
@@ -192,7 +172,7 @@ function drawKey() {{
       H.map(h => [h.addr, S[h.status][1], h.owner, h.meta, h.lat, h.lon]));
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([rows.map(r => r.map(q).join(",")).join("\\n")], {{type: "text/csv"}}));
-    a.download = "saved-homes.csv"; document.body.appendChild(a); a.click(); a.remove();
+    a.download = "homes.csv"; document.body.appendChild(a); a.click(); a.remove();
   }};
   document.querySelectorAll(".chip[data-k]").forEach(el => el.onclick = () => {{
     const k = el.dataset.k; hidden.has(k) ? hidden.delete(k) : hidden.add(k);
@@ -336,22 +316,29 @@ list.innerHTML = H.length ? H.map((h, i) => `
         ${{h.city}}
         <a href="${{esc(h.go)}}" target="_blank">🧭 Go</a>
       </div>
-      ${{D.saved_view ? `<div class="btns2"><button data-done="${{esc(h.key)}}">${{h.status === "done" ? "↩ Not knocked" : "✓ Knocked"}}</button>`
-        + `<button data-del="${{esc(h.key)}}">✕ Remove</button></div>` : ""}}
+      ${{D.knock && (h.status === "nobat" || h.status === "done") ? `<div class="btns2"><button data-done="${{esc(h.key)}}">`
+        + `${{h.status === "done" ? "↩ Not knocked" : "✓ Knocked"}}</button></div>` : ""}}
       ${{h.details ? `<details><summary>Permit details</summary>${{h.details}}</details>` : ""}}
     </div>
-  </div>`).join("") : `<div class="empty">${{D.saved_view ? "Nothing saved yet. Homes a battery check finds with no battery "
-        + "are saved here automatically, on this phone." : "No homes to show."}}</div>`;
+  </div>`).join("") : `<div class="empty">No homes to show.</div>`;
 
 list.addEventListener("click", e => {{
   const cp = e.target.closest("button[data-copy]");
   if (cp) return copy(cp);
-  const dn = e.target.closest("button[data-done]"), dl = e.target.closest("button[data-del]");
-  if (dn || dl) {{
-    const k = (dn || dl).dataset[dn ? "done" : "del"];
-    const was = (H.find(h => h.key === k) || {{}}).status;
-    (dl ? Saved.remove([k]) : Saved.setStatus(k, was === "done" ? "nobat" : "done"))
-      .then(() => location.reload(), () => alert("Couldn't save that change. Check your connection and try again."));
+  const dn = e.target.closest("button[data-done]");
+  if (dn) {{
+    const i = H.findIndex(h => h.key === dn.dataset.done), h = H[i];
+    const now = h.status === "done" ? "nobat" : "done";
+    (now === "done" ? Saved.add([{{...h, status: "done"}}], true) : Saved.remove([h.key])).then(() => {{
+      h.status = now;
+      document.getElementById("it" + i).classList.toggle("done", now === "done");
+      dn.textContent = now === "done" ? "↩ Not knocked" : "✓ Knocked";
+      marks[i]?.setStyle({{...base(h), fillColor: S[now][0], radius: i === cur ? 11 : 8}});
+      const lm = labels[i];
+      if (lm) {{ const o = lm.options.icon.options;
+        lm.setIcon(L.divIcon({{...o, html: o.html.replace(S[now === "done" ? "nobat" : "done"][0], S[now][0])}})); }}
+      drawKey(); applyFilter(); placeLabels();
+    }}, () => alert("Couldn't save that change. Check your connection and try again."));
     return;
   }}
   if (e.target.closest("a,button,form,details")) return;   // the buttons do their own thing

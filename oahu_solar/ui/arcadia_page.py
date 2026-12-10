@@ -14,6 +14,7 @@ import streamlit as st
 
 from .. import arcadia as A
 from . import fieldmap as F
+from .brand import _sync
 
 # The city's EDGE permit portal (Tyler EnerGov): a public permit search, opened with the home's address filled in
 EDGE = "https://arcadiaca-energovpub.tylerhost.net/Apps/SelfService#/search?m=2&fm=2&ps=50&pn=1&em=true&st="
@@ -117,7 +118,7 @@ def arcadia_page():
     bounds = ([[geo.lat.min(), geo.lon.min()], [geo.lat.max(), geo.lon.max()]] if len(geo) else None)
     sig = hashlib.md5(("arc|" + "|".join(shown["key"])).encode()).hexdigest()[:12]
     F.render([_home(r) for r in shown.itertuples()], bounds, route=False, sig=sig, place="Arcadia, CA",
-             autosave=False)
+             sync=_sync())
     st.caption(f"From the City of Arcadia's monthly permit reports, {meta.get('first', '')} to {meta.get('last', '')}. "
                "Solar put in before mid-2018 only shows if a later permit (a re-roof, a battery) mentions it. "
                "“No battery permit on record” is not proof there's no battery. A few months were published as "

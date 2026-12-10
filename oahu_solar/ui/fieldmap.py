@@ -87,6 +87,9 @@ summary {{color:#555;cursor:pointer}}
 .empty {{padding:20px;color:#777;text-align:center}}
 .locate {{background:#fff;border:2px solid #0003;border-radius:6px;width:34px;height:34px;font-size:17px;cursor:pointer}}
 .leaflet-popup-content {{margin:9px 11px;font-size:13px}}
+.lblw {{background:none;border:0}}
+.lbl {{display:inline-block;background:#fff;border:2px solid;border-radius:5px;padding:0 4px;font:700 12px/14px system-ui,
+  sans-serif;color:#111;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.35);cursor:pointer}}
 </style></head><body>
 <div id="wrap"><div id="key"></div><div id="body"><div id="map"></div><div id="list"></div></div></div>
 <script>
@@ -208,6 +211,39 @@ const marks = H.map((h, i) => {{
   return m;
 }});
 
+// house-number labels on the homes worth knocking, where they fit without covering each other
+const LABEL = new Set(["nobat", "done"]), LABEL_ZOOM = 16;
+const labels = H.map((h, i) => {{
+  if (h.lat == null || !LABEL.has(h.status)) return null;
+  const t = (h.addr.match(/^[0-9]+(?:-[0-9]+)?[A-Z]?(?= )/) || [h.addr])[0];
+  const w = t.length * 7 + 12;
+  const m = L.marker([h.lat, h.lon], {{keyboard: false, zIndexOffset: 1000, icon: L.divIcon({{className: "lblw",
+    html: `<span class="lbl" style="border-color:${{S[h.status][0]}}">${{esc(t)}}</span>`,
+    iconSize: [w, 18], iconAnchor: [w / 2, 30]}})}});
+  m.on("click", () => select(i, "map"));
+  m._w = w;
+  return m;
+}});
+function placeLabels() {{
+  const z = map.getZoom(), size = map.getSize(), taken = [];
+  const order = labels.map((m, i) => i).filter(i => labels[i]);
+  let sel = -1; try {{ sel = cur; }} catch (e) {{}}  // the selected home's label wins a tight spot
+  if (sel >= 0) order.sort((a, b) => (b === sel) - (a === sel));
+  for (const i of order) {{
+    const m = labels[i];
+    let ok = z >= LABEL_ZOOM && !hidden.has(H[i].status);
+    if (ok) {{
+      const p = map.latLngToContainerPoint(m.getLatLng());
+      const b = [p.x - m._w / 2 - 2, p.y - 32, p.x + m._w / 2 + 2, p.y - 10];
+      ok = b[0] >= 0 && b[2] <= size.x && b[1] >= 0 && b[3] <= size.y &&
+           !taken.some(t => b[0] < t[2] && b[2] > t[0] && b[1] < t[3] && b[3] > t[1]);
+      if (ok) taken.push(b);
+    }}
+    ok ? (map.hasLayer(m) || m.addTo(map)) : map.removeLayer(m);
+  }}
+}}
+map.on("zoomend moveend resize", placeLabels);
+
 // my location (needs https on a phone)
 const Loc = L.Control.extend({{onAdd() {{
   const b = L.DomUtil.create("button", "locate"); b.title = "Show my location"; b.textContent = "📍";
@@ -275,6 +311,7 @@ function select(i, from) {{
     marks[cur]?.setStyle({{radius: 8, ...base(H[cur])}});
   }}
   cur = i; store.setItem("fm_sel", JSON.stringify({{sig: D.sig, i}}));
+  placeLabels();
   const it = document.getElementById("it" + i); it?.classList.add("sel");
   const m = marks[i];
   if (m) {{
@@ -293,6 +330,7 @@ function applyFilter() {{
     document.getElementById("it" + i).style.display = off ? "none" : "";
     if (marks[i]) off ? map.removeLayer(marks[i]) : marks[i].addTo(map);
   }});
+  placeLabels();
 }}
 
 async function copy(b) {{

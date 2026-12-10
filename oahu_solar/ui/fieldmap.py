@@ -33,13 +33,14 @@ def city_button(url: str) -> str:
 
 
 def render(homes: list[dict], bounds, route: bool, sig: str, height: int = 760,  # 760 fits a phone screen
-           saved_view: bool = False, sync: dict | None = None, place: str = "HI", autosave: bool = True):
+           saved_view: bool = False, sync: dict | None = None, place: str = "HI", autosave: bool = True,
+           battery: list[str] | None = None):
     """homes: dicts with key, addr, lat, lon, status, meta, verdict, dist, go, city (HTML), details (HTML).
 
     Every home shown with "no battery" is also kept in this browser's own storage (localStorage), so the Saved
     view (saved_view=True, homes ignored) can show them later, even after the hosted server restarts."""
     data = json.dumps({"homes": homes, "bounds": bounds, "route": route, "sig": sig, "saved_view": saved_view, "sync": sync,
-                       "place": place, "autosave": autosave,
+                       "place": place, "autosave": autosave, "battery": battery or [],
                        "statuses": {k: [c, lab, line] for k, (c, lab, line) in STATUSES.items()}}
                       ).replace("</", "<\\/")
     qcss = Q.CSS.replace("<style>", "").replace("</style>", "")
@@ -150,6 +151,13 @@ async function boot() {{
   if (D.saved_view) {{
     try {{ H = Object.values(await Saved.load()); note = SY ? "☁ synced" : "📱 this device only"; }}
     catch (e) {{ H = Object.values(localLoad()); note = "⚠ couldn't reach sync — showing this device's list"; }}
+    // homes the City's permit search now shows with a battery permit come off the list
+    const bat = new Set(D.battery), gone = H.filter(h => bat.has(h.key)).map(h => h.key);
+    if (gone.length) {{
+      Saved.remove(gone).catch(() => {{}});
+      H = H.filter(h => !bat.has(h.key));
+      note += ` · ${{gone.length}} removed (battery permit found)`;
+    }}
     H.sort((a, b) => (a.status === "done") - (b.status === "done") || a.addr.localeCompare(b.addr));
     const g = H.filter(h => h.lat != null);
     if (g.length) D.bounds = [[Math.min(...g.map(h => h.lat)), Math.min(...g.map(h => h.lon))],

@@ -216,6 +216,14 @@ def _portal(rows: pd.DataFrame) -> None:
             bulk[k] = "☀️"
 
 
+@st.cache_data(show_spinner=False)
+def _portal_battery_keys(_df: pd.DataFrame, version: float) -> list[str]:
+    """Homes with a battery permit in the City's permit search: taken off the Saved list when it opens."""
+    idx = _portal_index(version)
+    return [r.property_key for r in _df.itertuples()
+            if not (r.unit or "") and r.tmk and P.match(idx, r.tmk, r.house, only_home_on_lot=not r.shared_parcel)]
+
+
 def _new_verdict(ps: list[dict]) -> str:
     p = ps[-1]
     when = p["issued"] or p["created"]
@@ -511,7 +519,8 @@ def brand_page():
                    + ("☁ Synced: your phone and laptop share this list. " if _sync() else
                       "Kept in this browser (another phone or computer has its own list). ")
                    + "✓ Knocked marks it done; ⬇ CSV downloads the list.")
-        F.render([], None, route=False, sig="saved", saved_view=True, sync=_sync())
+        F.render([], None, route=False, sig="saved", saved_view=True, sync=_sync(),
+                 battery=_portal_battery_keys(df, _portal_version()))
         return
     if mode == "Radius":
         how = st.segmented_control("Center", HOWS, key="sr_how",

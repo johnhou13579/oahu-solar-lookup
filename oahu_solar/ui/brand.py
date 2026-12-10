@@ -603,10 +603,15 @@ def brand_page():
         if st.button("⏹ Stop", width="stretch"):
             ss["sr_auto"] = None
             st.rerun()
+    elif not len(pending):
+        go = False
     else:
+        st.caption(f"⚪ {len(pending):,} grey home{'s' if len(pending) != 1 else ''} the permit search can't settle — "
+                   "condo units, or a lot with more than one house where the permit doesn't say which. "
+                   "Check reads their lot pages on the City's site.")
         b1, b2 = st.columns(2) if len(pending) > PAGE else (st.container(), None)
-        go = b1.button(f"🔋 Check next {len(nxt)}" + (" (nearest first)" if order == "Nearest" else "")
-                       if len(nxt) else "✓ All checked", type="primary", width="stretch", disabled=not len(nxt))
+        go = b1.button(f"🔋 Check next {len(nxt)}" + (" (nearest first)" if order == "Nearest" else ""),
+                       width="stretch")
         n_all = min(len(pending), ALL_MAX)
         if b2 and b2.button(f"⏩ Check all {n_all:,}" if n_all == len(pending) else f"⏩ Check next {n_all:,}",
                             width="stretch", help=f"Keeps checking {PAGE} at a time until done; ⏹ Stop any time"):

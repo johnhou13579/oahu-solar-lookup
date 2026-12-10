@@ -37,6 +37,7 @@ def _sign_in_from_storage(bad: bool) -> None:
     instead, so this can't loop."""
     import streamlit.components.v1 as components
     components.html(f"""<script>
+let going = false;
 for (const w of [window.parent, window.top]) {{
   try {{
     const t = w.localStorage.getItem("{COOKIE}");
@@ -46,10 +47,13 @@ for (const w of [window.parent, window.top]) {{
       u.searchParams.set("k", t);
       // run the reload in the page's own context: this helper frame is sandboxed and may not navigate it
       w.eval("location.replace(" + JSON.stringify(u.toString()) + ")");
+      going = true;
       break;
     }}
   }} catch (e) {{}}
 }}
+// nothing saved here: show the password screen now (it starts hidden so a saved sign-in doesn't flash it)
+if (!going) for (const w of [window.parent, window.top]) {{ try {{ w.document.body.classList.add("osl-show"); }} catch (e) {{}} }}
 </script>""", height=0)
 
 
@@ -73,6 +77,12 @@ def require_password() -> None:
         if st.session_state.pop("_remember", False) or k is not None:
             _remember(good)
         return
+    if k is None:  # hide the screen while the browser looks for a saved sign-in; shown anyway after 1.5 s
+        st.markdown("""<style>
+[data-testid="stMain"] {visibility:hidden; animation:osl-show 0s 1.5s forwards}
+body.osl-show [data-testid="stMain"] {visibility:visible; animation:none}
+@keyframes osl-show {to {visibility:visible}}
+</style>""", unsafe_allow_html=True)
     st.markdown("### ☀️ Oahu Solar Lookup")
     _sign_in_from_storage(bad=k is not None)
     with st.form("login"):

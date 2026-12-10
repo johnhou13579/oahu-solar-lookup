@@ -17,6 +17,7 @@ from .. import buildings as B
 from .. import checks as K
 from .. import config as C
 from .. import dpp
+from .. import main_contractor as M
 from . import common as U
 from . import fieldmap as F
 from . import quick as Q
@@ -65,20 +66,24 @@ def _brand_label(name: str) -> str:
 @st.cache_data(show_spinner="Loading Sunrun / Vivint homes…")
 def brand_homes(brands: tuple[str, ...], buildings_version: float = 0.0) -> pd.DataFrame:
     like = " OR ".join(["upper(p.contractor_name) LIKE ?"] * len(brands))
+    # permits naming an electrician as well: contractor_name holds the electrician, the main contractor is the brand
+    main = {int(k): v for k, v in M.load().items() if any(b in v.upper() for b in brands)}
+    extra = f" OR p.objectid IN ({','.join('?' * len(main))})" if main else ""
     q = f"""
         SELECT pr.property_key, pr.display_address, pr.house, pr.street, pr.unit, pr.lat, pr.lon, pr.geo_status,
                COALESCE(NULLIF(pr.geo_tmk, ''), pr.tmks) AS tmk, pr.battery_status, pr.zip, pr.city,
-               p.contractor_name, p.permit_date, p.address_raw
+               p.objectid, p.contractor_name, p.permit_date, p.address_raw
         FROM permits p
         JOIN permit_class k USING (objectid)
         JOIN property_permits pp USING (objectid)
         JOIN properties pr ON pr.property_key = pp.property_key
         WHERE k.pv_install = 1 AND pp.shared_link = 0
           AND p.status_category IN ('Completed (permit closed)', 'Issued — not finalized')
-          AND ({like})"""
-    df = pd.read_sql_query(q, U.permits_con(), params=[f"%{b}%" for b in brands])
+          AND ({like}{extra})"""
+    df = pd.read_sql_query(q, U.permits_con(), params=[f"%{b}%" for b in brands] + list(main))
     if df.empty:
         return df
+    df["contractor_name"] = df["objectid"].map(main).fillna(df["contractor_name"])
     df = df.sort_values("permit_date")
     g = df.groupby("property_key", sort=False)
     out = g.agg(display_address=("display_address", "first"), house=("house", "first"), street=("street", "first"),
@@ -397,12 +402,61 @@ def _sync() -> dict | None:
     return {"url": url, "key": key} if url and key else None
 
 
+MODES = ["Area", "Radius", "📌 Saved"]
+HOWS = ["Address / street", "📍 Tap map"]
+_URL = {"m": ("sr_mode", MODES), "q": ("sr_q", None), "how": ("sr_how", HOWS), "r": ("sr_rad", list(RADII)),
+        "c": ("sr_center", None)}
+
+
+def _from_url() -> None:
+    """A phone reloads the page when you come back to it after a while: put the search back from the address bar."""
+    ss, qp = st.session_state, st.query_params
+    if ss.get("sr_url_read"):
+        return
+    ss["sr_url_read"] = True
+    for p, (k, ok) in _URL.items():
+        v = qp.get(p)
+        if v and k not in ss and (ok is None or v in ok):
+            ss[k] = v
+    if (pt := qp.get("pt")) and "sr_pt" not in ss:
+        try:
+            la, lo = (float(x) for x in pt.split(","))
+            ss["sr_pt"] = (la, lo)
+        except ValueError:
+            pass
+    mode = ss.get("sr_mode") or "Area"
+    if (o := qp.get("o")) in (["Nearest", "Walking route"] if mode == "Radius" else ["House #", "Walking route"]):
+        ss.setdefault(f"sr_order_{mode}", o)
+
+
+def _to_url() -> None:
+    """Keep the current search in the address bar (no page reload), so _from_url can bring it back."""
+    ss = st.session_state
+    want = {p: str(ss[k]) for p, (k, _) in _URL.items() if ss.get(k)}
+    if ss.get("sr_pt"):
+        want["pt"] = f"{ss['sr_pt'][0]},{ss['sr_pt'][1]}"
+    if o := ss.get(f"sr_order_{ss.get('sr_mode') or 'Area'}"):
+        want["o"] = o
+    have = {p: st.query_params.get(p) for p in [*_URL, "pt", "o"] if st.query_params.get(p)}
+    if want != have:
+        for p in have.keys() - want.keys():
+            del st.query_params[p]
+        st.query_params.update(want)
+
+
+def _default(key: str, value: str) -> dict:
+    """A widget's default, unless the address bar already set its value (Streamlit warns if both are given)."""
+    return {} if key in st.session_state else {"default": value}
+
+
 def brand_page():
+    _from_url()
+    _to_url()
     st.markdown(Q.CSS + CSS, unsafe_allow_html=True)
     st.markdown("### ⭐ " + " / ".join(b.title() for b in C.YOUR_BRANDS) + " Homes")
     df = brand_homes(tuple(C.YOUR_BRANDS), B.version())
     K.configure(_sync())
-    mode = st.segmented_control("Search by", ["Area", "Radius", "📌 Saved"], key="sr_mode", default="Area",
+    mode = st.segmented_control("Search by", MODES, key="sr_mode", **_default("sr_mode", "Area"),
                                 label_visibility="collapsed")
     if mode == "📌 Saved":
         st.caption("Every home a battery check finds with **no battery** is saved here automatically. "
@@ -412,9 +466,9 @@ def brand_page():
         F.render([], None, route=False, sig="saved", saved_view=True, sync=_sync())
         return
     if mode == "Radius":
-        how = st.segmented_control("Center", ["Address / street", "📍 Tap map"], key="sr_how",
-                                   default="Address / street", label_visibility="collapsed")
-        rad = st.segmented_control("Radius", list(RADII), key="sr_rad", default="½ mi", label_visibility="collapsed")
+        how = st.segmented_control("Center", HOWS, key="sr_how",
+                                   **_default("sr_how", "Address / street"), label_visibility="collapsed")
+        rad = st.segmented_control("Radius", list(RADII), key="sr_rad", **_default("sr_rad", "½ mi"), label_visibility="collapsed")
         rad_mi = RADII[rad or "½ mi"]
         pts = df.dropna(subset=["lat", "lon"]).copy()
         if how == "📍 Tap map":
@@ -475,7 +529,7 @@ def brand_page():
     geo = hits.dropna(subset=["lat", "lon"])
     bounds = ([[geo.lat.min(), geo.lon.min()], [geo.lat.max(), geo.lon.max()]] if len(geo) else None)
     order = st.segmented_control("Order", ["Nearest" if mode == "Radius" else "House #", "Walking route"],
-                                 key=f"sr_order_{mode}", default="Nearest" if mode == "Radius" else "House #",
+                                 key=f"sr_order_{mode}", **_default(f"sr_order_{mode}", "Nearest" if mode == "Radius" else "House #"),
                                  label_visibility="collapsed")
     if order == "Walking route" and len(hits):
         opts = list(hits["property_key"])
@@ -533,7 +587,7 @@ def brand_page():
              route=order == "Walking route", sig=sig, sync=_sync())
     st.caption("Tap a home to find its dot; tap a dot to find the home. Dots sit on the house (City building "
                "map); where it couldn't be pinned down the label says \"lot center\". "
-               "🧭 Go uses the street address. Homes whose permit names a subcontractor instead of "
+               "🧭 Go uses the street address. Homes whose permit lists only a subcontractor instead of "
                + "/".join(b.title() for b in C.YOUR_BRANDS) + " aren't listed.")
     if go:
         _check(nxt, progress)

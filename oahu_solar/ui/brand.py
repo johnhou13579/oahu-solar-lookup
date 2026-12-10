@@ -4,6 +4,7 @@ Built for a phone while canvassing."""
 from __future__ import annotations
 
 import hashlib
+import json
 import html
 import re
 import urllib.parse
@@ -447,14 +448,39 @@ def _jump():
 
 
 @st.cache_data(show_spinner=False)
-def _all_dots(_df: pd.DataFrame, version: float) -> str:
-    """Every placed home as [lat, lon, 0 no battery / 1 battery / 2 not settled], for the overview on the tap map."""
-    import json
+def _all_dots(_df: pd.DataFrame, version: float) -> list[tuple]:
+    """Every placed home as (lat, lon, 0 no battery / 1 battery / 2 not settled, key), for the overview on the tap map."""
     bat, none = _portal_status(_df, version)
     g = _df.dropna(subset=["lat", "lon"])
-    dots = [[round(a, 5), round(o, 5), 1 if k in bat else 0 if k in none else 2]
+    return [(round(a, 5), round(o, 5), 1 if k in bat else 0 if k in none else 2, k)
             for a, o, k in zip(g["lat"], g["lon"], g["property_key"])]
-    dots.sort(key=lambda d: (1, 2, 0).index(d[2]))  # green (knock) drawn last, on top
+
+
+@st.cache_data(ttl=20, show_spinner=False)
+def _marks(sync: dict) -> dict:
+    """key -> door-knock outcome (done / nothome / noint), from the synced table."""
+    import json
+    import urllib.request
+    req = urllib.request.Request(sync["url"] + "/rest/v1/saved_homes?select=key,status&status=in.(done,nothome,noint)",
+                                 headers={"apikey": sync["key"], "Authorization": "Bearer " + sync["key"]})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return {x["key"]: x["status"] for x in json.loads(r.read())}
+
+
+_MARK_CODE = {"done": 3, "nothome": 4, "noint": 5}
+
+
+def _dots_json(df: pd.DataFrame) -> str:
+    """The overview dots, with no-battery homes already knocked on in their outcome's color (as on the area map)."""
+    import json
+    marks = {}
+    if sync := _sync():
+        try:
+            marks = _marks(sync)
+        except Exception:
+            pass
+    dots = [[a, o, _MARK_CODE.get(marks.get(k), 0) if c == 0 else c] for a, o, c, k in _all_dots(df, _portal_version())]
+    dots.sort(key=lambda d: (1, 2, 3, 5, 4, 0).index(d[2]))  # green (still to knock) on top, then not home
     return json.dumps(dots, separators=(",", ":"))
 
 
@@ -462,7 +488,7 @@ class _Dots(MacroElement):
     """All the homes as small dots, drawn on one canvas (fast with thousands); taps go through to the map."""
     _template = Template("""{% macro script(this, kwargs) %}
     (function () {
-      var r = L.canvas({padding: .5}), c = ["#2e7d32", "#d32f2f", "#a8a8a8"], d = {{ this.data }};
+      var r = L.canvas({padding: .5}), c = {{ this.colors }}, d = {{ this.data }};
       for (var i = 0; i < d.length; i++)
         L.circleMarker([d[i][0], d[i][1]], {renderer: r, radius: 3.5, weight: 1, color: "#fff", fillColor: c[d[i][2]],
                        fillOpacity: .9, interactive: false}).addTo({{ this._parent.get_name() }});
@@ -472,6 +498,7 @@ class _Dots(MacroElement):
     def __init__(self, data: str):
         super().__init__()
         self.data = data
+        self.colors = json.dumps([F.STATUSES[k][0] for k in ("nobat", "bat", "todo", "done", "nothome", "noint")])
 
 
 def _pick_on_map(rad_mi: float, df: pd.DataFrame):
@@ -483,7 +510,7 @@ def _pick_on_map(rad_mi: float, df: pd.DataFrame):
     if pt:
         folium.Circle(pt, radius=rad_mi * 1609.34, color="#ff8f00", weight=2, fill=True, fill_opacity=.08).add_to(m)
         folium.Marker(pt, icon=folium.Icon(color="orange", icon="star")).add_to(m)
-    _Dots(_all_dots(df, _portal_version())).add_to(m)
+    _Dots(_dots_json(df)).add_to(m)
     LocateControl(auto_start=False, flyTo=True, keepCurrentZoomLevel=False,
                   strings={"title": "Show my location"}).add_to(m)
     out = st_folium(m, height=420, use_container_width=True, returned_objects=["last_clicked"],
@@ -647,7 +674,8 @@ def brand_page():
                           placeholder="Address or street to jump to (optional)")
             if st.session_state.get("sr_jump_err"):
                 st.warning(st.session_state["sr_jump_err"])
-            st.caption("🟢 no battery · 🔴 battery · grey not settled. Tap where you want to knock to list the "
+            st.caption("🟢 no battery · 🔴 battery · grey not settled · teal knocked · 🟠 not home · 🟤 not "
+                       "interested. Tap where you want to knock to list the "
                        "homes around it below; 📍 (top-left) jumps to where you are.")
             pt = _pick_on_map(rad_mi, df)
             if not pt:

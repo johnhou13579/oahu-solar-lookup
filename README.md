@@ -62,7 +62,7 @@ in the app's one-day memory cache, never in a database.
   it up in Terros, and a **Walking route** order: pick the home you're at, and the rest are ordered by
   the shortest straight-line walk, drawn on the map. **Radius** mode, the one the page opens in, starts on
   **👆 Tap map**: a map of Oahu with every Sunrun/Vivint home already on it (🟢 no battery, 🔴 battery, grey not
-  settled), so you can see where they are before searching; tap a spot to list the homes within ¼–2 miles of it,
+  settled; teal knocked, orange not home, brown not interested), so you can see where they are before searching; tap a spot to list the homes within ¼–2 miles of it,
   nearest first. Or search around **📍 where you are** (the phone's location, with a blue "You" dot; 🔄 Update my
   location after walking on), an address, or a whole street (type just the street name). **Area** searches a street, neighborhood or ZIP. Results show as a map with a scrolling list (stacked on a phone, list on the left on a
   desktop): tap a home to find its dot, tap a dot to find the home. One color key (🟢 no battery — knock,

@@ -21,6 +21,14 @@ TIMEOUT = 20
 
 BATTERY_RE = re.compile(r"(BATTERY\s+(?:ENERGY\s+)?STORAGE(?:\s+SYSTEM)?|BATTER(?:Y|IES)|ENERGY\s+STORAGE|POWER\s?WALL|"
                         r"\bESS\b|STORAGE\s+SYSTEM|ENCHARGE|LG\s+CHEM|\bRESU\b)", re.I)
+def battery_claimed(text: str) -> bool:
+    """The text says a battery is (being) installed — not "there will be no battery storage equipment",
+    "battery-ready", or a telecom/alarm battery (the same exclusions as the open-data classifier)."""
+    from .classify import BATTERY_NEGATION, BATTERY_UNRELATED
+    t = text.upper()
+    return bool(BATTERY_RE.search(t)) and not BATTERY_NEGATION.search(t) and not BATTERY_UNRELATED.search(t)
+
+
 PV_RE = re.compile(r"(PHOTO\s?VOLTAIC|\bPV\b|SOLAR\s+(?:PANEL|MODULE|ELECTRIC|ENERGY\s+SYSTEM)|\bMODULES?\b)", re.I)
 
 
@@ -55,7 +63,7 @@ class DPPPermit:
 
     @property
     def mentions_battery(self) -> bool:
-        return bool(BATTERY_RE.search(self.description))
+        return battery_claimed(self.description)
 
     @property
     def mentions_pv(self) -> bool:

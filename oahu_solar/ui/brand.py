@@ -4,6 +4,7 @@ Built for a phone while canvassing."""
 from __future__ import annotations
 
 import hashlib
+import html
 import re
 import urllib.parse
 
@@ -18,6 +19,7 @@ from .. import checks as K
 from .. import config as C
 from .. import dpp
 from .. import main_contractor as M
+from .. import portal as P
 from . import common as U
 from . import fieldmap as F
 from . import quick as Q
@@ -128,8 +130,12 @@ def _search(df: pd.DataFrame, q: str) -> pd.DataFrame:
 
 
 def _status(property_key: str) -> str | None:
-    """DPP verdict already fetched this session (🔋 / ☀️ / ⚪ / ⚠️), else None."""
-    return st.session_state.setdefault("sr_checked", {}).get(property_key)
+    """🔋 / ☀️ / ⚪ / ⚠️, else None (not known yet). A battery permit in the City's permit search wins (the old
+    lot pages miss the newer permits); then a lot check (🔋 Check / saved); then the permit search's 'none found'."""
+    ss = st.session_state
+    if property_key in ss.setdefault("sr_new", {}):
+        return "🔋"
+    return ss.setdefault("sr_checked", {}).get(property_key) or ss.setdefault("sr_bulk", {}).get(property_key)
 
 
 def _own_apps(r) -> set[str] | None:
@@ -172,6 +178,48 @@ def _restore(rows: pd.DataFrame) -> None:
         if r.tmk in saved:
             g = saved[r.tmk]
             _apply(r, g["permits"], g["url"], g["checked_at"])
+
+
+@st.cache_data(show_spinner=False)
+def _portal_index(version: float) -> dict:
+    return P.index()
+
+
+@st.cache_data(show_spinner=False)
+def _portal_pulled(version: float) -> str:
+    return P.load().get("pulled", "")
+
+
+def _portal_version() -> float:
+    f = P.OUT if P.OUT.exists() else P.SHIPPED
+    return f.stat().st_mtime if f.exists() else 0.0
+
+
+def _portal(rows: pd.DataFrame) -> None:
+    """The City's permit search (all years, pulled ahead of time — see portal.py), so areas needn't be checked lot by
+    lot: a battery permit with the same TMK and house number -> 🔋; none -> ☀️ "no battery permit found".
+    Condo units are left for 🔋 Check (the permits don't name the unit), and so is a home on a shared lot whose
+    lot has a battery permit naming no house."""
+    idx = _portal_index(_portal_version())
+    if not idx:
+        return
+    ss = st.session_state
+    new, bulk = ss.setdefault("sr_new", {}), ss.setdefault("sr_bulk", {})
+    for r in rows.itertuples():
+        k = r.property_key
+        if k in new or k in bulk or (r.unit or "") or not r.tmk or r.tmk in ss.get("sr_force", ()):
+            continue
+        hit = P.match(idx, r.tmk, r.house, only_home_on_lot=not r.shared_parcel)
+        if hit:
+            new[k] = hit
+        elif not (r.shared_parcel and idx.get((r.tmk, ""))):
+            bulk[k] = "☀️"
+
+
+def _new_verdict(ps: list[dict]) -> str:
+    p = ps[-1]
+    when = p["issued"] or p["created"]
+    return f"Battery permit {p['permit']} ({when})"
 
 
 def _check(rows: pd.DataFrame, where=None):
@@ -538,10 +586,19 @@ def brand_page():
         hits = _walk_order(hits, start)
 
     _restore(hits)
+    _portal(hits)
     pending = hits[hits["property_key"].map(lambda k: _status(k) is None)]
     nxt = pending.head(PAGE)
     st.caption(f"{len(hits):,} homes · {len(pending):,} not checked yet"
                + (f" · showing the first {MAP_MAX:,}" if len(hits) > MAP_MAX else ""))
+    pulled = _portal_pulled(_portal_version())
+    if pulled:
+        keys = hits["property_key"]
+        n_new = sum(k in st.session_state.get("sr_new", {}) for k in keys)
+        n_none = sum(st.session_state.get("sr_bulk", {}).get(k) == "☀️" for k in keys)
+        st.caption(f"🔋 Filled in from the City's permit search (all years, pulled {pulled[:10]}): "
+                   f"{n_new:,} with a battery permit · {n_none:,} with none found. Condo units and a few shared lots "
+                   "still need 🔋 Check.")
     ss = st.session_state
     area = hashlib.md5("|".join(sorted(hits["property_key"])).encode()).hexdigest()[:12]
     auto = ss.get("sr_auto")
@@ -564,16 +621,20 @@ def brand_page():
             st.rerun()
     at = st.session_state.get("sr_at", {})
     seen = [at[k] for k in hits["property_key"] if k in at]
-    if seen:
+    chk, blk = st.session_state.get("sr_checked", {}), st.session_state.get("sr_bulk", {})
+    n_search = sum(k in blk and k not in chk for k in hits["property_key"])
+    if seen or n_search:
         c1, c2 = st.columns([3, 1], vertical_alignment="center")
-        c1.caption(f"💾 {len(seen):,} checked result{'s' if len(seen) != 1 else ''} saved (oldest: "
-                   f"{_ago(min(seen))}), so they show next time without checking again.")
+        c1.caption((f"💾 {len(seen):,} checked result{'s' if len(seen) != 1 else ''} saved (oldest: "
+                    f"{_ago(min(seen))}), so they show next time without checking again. " if seen else "")
+                   + (f"{n_search:,} known from the City's permit search only — 🔄 Re-check reads their lot pages "
+                      "(and owners)." if n_search else ""))
         if c2.button("🔄 Re-check", width="stretch", help="Forget the saved results for these homes and "
                      "read the City's site again (25 at a time, with the Check button)"):
             ss = st.session_state
             keys = set(hits["property_key"])
             ss["sr_force"] = ss.setdefault("sr_force", set()) | {t for t in hits["tmk"] if t}
-            for d in ("sr_checked", "sr_at", "sr_panels"):
+            for d in ("sr_checked", "sr_at", "sr_panels", "sr_bulk"):
                 for k in keys & set(ss.get(d, {})):
                     del ss[d][k]
             st.rerun()
@@ -614,7 +675,8 @@ def _home_dict(r, has_dist: bool) -> dict:
     s = _status(r.property_key)
     place = (r.area or r.town).title()
     c = None
-    if s is not None and r.tmk:
+    new = st.session_state.get("sr_new", {}).get(r.property_key)
+    if r.tmk and r.property_key in st.session_state.get("sr_checked", {}):  # lot checked: its saved permits
         own = _own_apps(r)
         c = _card(r.tmk, tuple(sorted(own)) if own is not None else None)
     url = (c or {}).get("url") or st.session_state.get("sr_urls", {}).get(r.tmk)
@@ -624,11 +686,15 @@ def _home_dict(r, has_dist: bool) -> dict:
         "status": F.EMOJI_TO_STATUS.get(s, "err"),
         "spot": getattr(r, "spot", "lot"),
         "meta": _pitch(r, with_status=False) + (f" · {place}" if place else ""),
-        "verdict": c["verdict"] if c else None,
+        "verdict": (_new_verdict(new) if new else c["verdict"] if c else
+                    f"No battery permit found in the City's permit search ({_portal_pulled(_portal_version())[:10]})"
+                    if s == "☀️" else None),
         **dict(zip(("owner", "owner_note"), Q.who(c, r.house, bool(r.shared_parcel)) if c and s != "🔋" else ("", ""))),
         "dist": f"{r.dist:.2f} mi" if has_dist and pd.notna(getattr(r, "dist", None)) else "",
         "go": _maps_link(r),
         "city": (F.city_button(url) if url else
                  f'<a href="/?a={urllib.parse.quote(r.display_address)}" target="_blank">🏛 Look up</a>'),
-        "details": c["lines"] if c else "",  # all other permits: 🏛 City
+        "details": ("".join(f"<div>🔋 {html.escape(p['permit'])} · {html.escape(p['created'])} · "
+                            f"{html.escape(p['status'])} — {html.escape(p['desc'][:200])}</div>" for p in new or [])
+                    + (c["lines"] if c else "")),  # all other permits: 🏛 City
     }

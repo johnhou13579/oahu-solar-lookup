@@ -27,6 +27,7 @@ After that, searching makes **no network requests**.
 |---|---|---|
 | Building permits 2005 – 6/30/2025 (432,021 rows) | City & County of Honolulu DPP, open-data dataset `4vab-c87q` (static snapshot) | permits, solar/battery classification |
 | Oahu TMK parcel polygons | State of Hawaii Statewide GIS Program, `ParcelsZoning/MapServer/11` | map coordinates (parcel centroids) |
+| Battery permits, all years to today (new City permit system) | honolulu.my.site.com public permit search (`python -m oahu_solar.portal`) | Sunrun Homes: 🔋 when TMK **and** house number match (or the lot's only home), else "no battery permit found" — no per-lot check needed |
 | Map tiles | OpenStreetMap / Esri World Imagery | map background only |
 
 From the permit records only the **contractor business name** is stored. Applicant, owner and planmaker
@@ -101,6 +102,7 @@ python scripts/ingest.py                  # build permits.db (downloads only if 
 python scripts/ingest.py --refresh        # re-download, validate, then swap in the new database
 python scripts/ingest.py --skip-download  # rebuild from the CSV already in data/raw/
 python scripts/download_parcels.py        # (re)download the parcel centroids only
+python -m oahu_solar.portal               # pull battery permits (all years) from the City's new permit system (~15 min)
 python scripts/validate.py                # regenerate reports/ (dataset, classification, end-to-end, performance)
 pytest                                    # 183 tests; uses a small fixture of real permit rows, no network
 ```

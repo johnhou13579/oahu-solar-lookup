@@ -8,3 +8,4 @@ gzip -9 -c data/permits.db | split -b 90m - deploy/data/permits.db.gz.part-
 gzip -9 -c data/buildings.db > deploy/data/buildings.db.gz
 ls -lh deploy/data
 [ -f data/arcadia.db ] && cp data/arcadia.db deploy/data/arcadia.sqlite  # small: shipped as is
+[ -f data/portal_battery.json ] && gzip -9 -c data/portal_battery.json > deploy/data/portal_battery.json.gz  # battery permits (City permit search)

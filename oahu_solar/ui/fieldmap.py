@@ -36,13 +36,14 @@ def city_button(url: str) -> str:
 
 
 def render(homes: list[dict], bounds, route: bool, sig: str, height: int = 760,  # 760 fits a phone screen
-           sync: dict | None = None, place: str = "HI", knock: bool = True):
+           sync: dict | None = None, place: str = "HI", knock: bool = True, me: tuple | None = None):
     """homes: dicts with key, addr, lat, lon, status, meta, verdict, dist, go, city (HTML), details (HTML).
 
     knock: no-battery homes get ✓ Knocked / 🚪 Not home / ✋ Not interested. Each tap is kept with its time in Supabase
-    (sync) so phone and laptop share them, else in this browser's own storage; either way they survive restarts."""
+    (sync) so phone and laptop share them, else in this browser's own storage; either way they survive restarts.
+    me: (lat, lon) of the phone, drawn as a blue "You" dot."""
     data = json.dumps({"homes": homes, "bounds": bounds, "route": route, "sig": sig, "sync": sync,
-                       "place": place, "knock": knock, "visits": VISITS,
+                       "place": place, "knock": knock, "visits": VISITS, "me": me,
                        "statuses": {k: [c, lab, line] for k, (c, lab, line) in STATUSES.items()}}
                       ).replace("</", "<\\/")
     qcss = Q.CSS.replace("<style>", "").replace("</style>", "")
@@ -258,6 +259,8 @@ const Loc = L.Control.extend({{onAdd() {{
   return b;
 }}}});
 new Loc({{position: "topleft"}}).addTo(map);
+if (D.me) window._me = L.circleMarker(D.me, {{radius: 7, color: "#fff", weight: 3, fillColor: "#1e88e5", fillOpacity: 1}})
+  .addTo(map).bindTooltip("You");
 
 // find an address: a home on the list jumps to its dot; any other address gets a pin, with the nearest dot named
 const norm = s => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");

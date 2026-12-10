@@ -503,8 +503,35 @@ def _sync() -> dict | None:
     return {"url": url, "key": key} if url and key else None
 
 
-MODES = ["Area", "Radius", "📅 Visits"]
-HOWS = ["Address / street", "📍 Tap map"]
+MODES = ["Radius", "Area", "📅 Visits"]
+HOWS = ["📍 Where I am", "Address / street", "👆 Tap map"]
+
+# The phone's location, from the browser (it asks once for permission). Sends {lat, lon, acc, n} or {err, n}, where n
+# is the ask number, so 🔄 Update my location (n + 1) asks again and an old answer isn't mistaken for a new one.
+_GEO_JS = """
+export default function({ data, setStateValue }) {
+  const n = data.ask;
+  if (window.__oslGeoAsked === n) return;
+  window.__oslGeoAsked = n;
+  if (!navigator.geolocation) return setStateValue("pos", {err: "unavailable", n});
+  navigator.geolocation.getCurrentPosition(
+    p => setStateValue("pos", {lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, n}),
+    e => setStateValue("pos", {err: e.code === 1 ? "denied" : "unavailable", n}),
+    {enableHighAccuracy: true, timeout: 15000, maximumAge: 20000});
+}
+"""
+_GEO = st.components.v2.component("osl_where_am_i", js=_GEO_JS)
+
+
+def _where_am_i() -> tuple | str | None:
+    """(lat, lon) of the phone; "denied"/"unavailable"; or None while the browser is still answering."""
+    ss = st.session_state
+    ask = ss.setdefault("sr_ask", 1)
+    r = _GEO(key="sr_geo", data={"ask": ask}, on_pos_change=lambda: None)
+    pos = getattr(r, "pos", None) or {}
+    if pos.get("n") != ask:
+        return None
+    return pos["err"] if "err" in pos else (round(pos["lat"], 6), round(pos["lon"], 6))
 _URL = {"m": ("sr_mode", MODES), "q": ("sr_q", None), "how": ("sr_how", HOWS), "r": ("sr_rad", list(RADII)),
         "c": ("sr_center", None)}
 
@@ -525,7 +552,7 @@ def _from_url() -> None:
             ss["sr_pt"] = (la, lo)
         except ValueError:
             pass
-    mode = ss.get("sr_mode") or "Area"
+    mode = ss.get("sr_mode") or "Radius"
     if (o := qp.get("o")) in (["Nearest", "Walking route"] if mode == "Radius" else ["House #", "Walking route"]):
         ss.setdefault(f"sr_order_{mode}", o)
 
@@ -536,7 +563,7 @@ def _to_url() -> None:
     want = {p: str(ss[k]) for p, (k, _) in _URL.items() if ss.get(k)}
     if ss.get("sr_pt"):
         want["pt"] = f"{ss['sr_pt'][0]},{ss['sr_pt'][1]}"
-    if o := ss.get(f"sr_order_{ss.get('sr_mode') or 'Area'}"):
+    if o := ss.get(f"sr_order_{ss.get('sr_mode') or 'Radius'}"):
         want["o"] = o
     have = {p: st.query_params.get(p) for p in [*_URL, "pt", "o"] if st.query_params.get(p)}
     if want != have:
@@ -557,18 +584,35 @@ def brand_page():
     st.markdown("### ⭐ " + " / ".join(b.title() for b in C.YOUR_BRANDS) + " Homes")
     df = brand_homes(tuple(C.YOUR_BRANDS), B.version())
     K.configure(_sync())
-    mode = st.segmented_control("Search by", MODES, key="sr_mode", **_default("sr_mode", "Area"),
+    mode = st.segmented_control("Search by", MODES, key="sr_mode", **_default("sr_mode", "Radius"),
                                 label_visibility="collapsed")
     if mode == "📅 Visits":
         _visits_view()
         return
+    me = None  # the phone's spot, when searching around it
     if mode == "Radius":
         how = st.segmented_control("Center", HOWS, key="sr_how",
-                                   **_default("sr_how", "Address / street"), label_visibility="collapsed")
+                                   **_default("sr_how", "📍 Where I am"), label_visibility="collapsed")
         rad = st.segmented_control("Radius", list(RADII), key="sr_rad", **_default("sr_rad", "½ mi"), label_visibility="collapsed")
         rad_mi = RADII[rad or "½ mi"]
         pts = df.dropna(subset=["lat", "lon"]).copy()
-        if how == "📍 Tap map":
+        if how == "📍 Where I am":
+            here = _where_am_i()
+            c1, c2 = st.columns([3, 2], vertical_alignment="center")
+            if c2.button("🔄 Update my location", width="stretch"):
+                st.session_state["sr_ask"] += 1
+                st.rerun()
+            if here is None:
+                c1.info("📍 Finding where you are… allow location if your phone asks.")
+                return
+            if isinstance(here, str):
+                c1.warning("Couldn't get your location" + (" — location is blocked for this site. Allow it in the "
+                           "browser's site settings (on a phone this needs the https link), then 🔄 Update."
+                           if here == "denied" else ". Try 🔄 Update, or type an address instead."))
+                return
+            me, anchor, where = here, [here], "where you are"
+            c1.caption("Walked on? Tap 🔄 Update my location for the homes around you now.")
+        elif how == "👆 Tap map":
             st.text_input("Jump to", key="sr_jump", on_change=_jump, label_visibility="collapsed",
                           placeholder="Address or street to jump to (optional)")
             if st.session_state.get("sr_jump_err"):
@@ -620,7 +664,9 @@ def brand_page():
                 hits = hits[hits["street"] == pick]
         hits = hits.sort_values(["street", "sort_house", "unit"])
     if hits.empty:
-        st.warning("No " + "/".join(b.title() for b in C.YOUR_BRANDS) + " homes found there.")
+        st.warning("No " + "/".join(b.title() for b in C.YOUR_BRANDS) + " homes "
+                   + (f"within {rad or '½ mi'} of where you are. Pick a bigger radius, or type an address."
+                      if me else "found there."))
         return
 
     geo = hits.dropna(subset=["lat", "lon"])
@@ -698,7 +744,7 @@ def brand_page():
     shown = hits.head(MAP_MAX)
     sig = hashlib.md5(("|".join(shown["property_key"]) + str(order)).encode()).hexdigest()[:12]
     F.render([_home_dict(r, "dist" in shown.columns) for r in shown.itertuples()], bounds,
-             route=order == "Walking route", sig=sig, sync=_sync())
+             route=order == "Walking route", sig=sig, sync=_sync(), me=me)
     st.caption("Tap a home to find its dot; tap a dot to find the home. Dots sit on the house (City building "
                "map); where it couldn't be pinned down the label says \"lot center\". "
                "🧭 Go uses the street address. Homes whose permit lists only a subcontractor instead of "

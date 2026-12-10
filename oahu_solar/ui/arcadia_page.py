@@ -15,7 +15,12 @@ import streamlit as st
 from .. import arcadia as A
 from . import fieldmap as F
 
-EDGE = "https://www.arcadiaca.gov/Building"  # the city's permit portal (look up a property's permits there)
+# The city's EDGE permit portal (Tyler EnerGov): a public permit search, opened with the home's address filled in
+EDGE = "https://arcadiaca-energovpub.tylerhost.net/Apps/SelfService#/search?m=2&fm=2&ps=50&pn=1&em=true&st="
+
+
+def city_url(address: str) -> str:
+    return EDGE + urllib.parse.quote(address)
 BRANDS = ("Sunrun", "Vivint")
 MAP_MAX = 1500
 
@@ -42,6 +47,12 @@ def _details(permits_json: str) -> str:
     return "".join(rows)
 
 
+def _title(name: str) -> str:
+    """'LEE,JOHN S' -> 'Lee, John S'; trust wording kept readable."""
+    name = re.sub(r"\s*,\s*", ", ", name.strip())
+    return " ".join(w.capitalize() for w in name.split()).replace(" And ", " & ").replace(" Trs ", " Trustees, ")
+
+
 def _home(r) -> dict:
     brand = r.installer in BRANDS
     bits = [("⭐ " if brand else "") + (r.installer or "Installer not listed")]
@@ -57,9 +68,11 @@ def _home(r) -> dict:
         "status": "bat" if r.has_battery else "nobat", "spot": r.spot,
         "meta": " · ".join(bits),
         "verdict": (f"Battery permit {r.battery_date}" if r.has_battery else "No battery permit on record"),
-        "owner": "", "owner_note": "", "dist": "",
+        "owner": _title(getattr(r, "owner", "") or ""),
+        "owner_note": (f"Owner on permit, {r.owner_date[:4]} — may have changed" if getattr(r, "owner", "") else ""),
+        "dist": "",
         "go": "https://www.google.com/maps/dir/?api=1&destination=" + urllib.parse.quote(f"{r.address}, Arcadia, CA"),
-        "city": f'<a href="{EDGE}" target="_blank">🏛 City</a>',
+        "city": f'<a href="{html.escape(city_url(r.address))}" target="_blank">🏛 City</a>',
         "details": _details(r.permits),
     }
 
@@ -72,7 +85,7 @@ def arcadia_page():
         return
     df, meta = _homes(str(path), path.stat().st_mtime)
     q = st.text_input("Search", key="ar_q", label_visibility="collapsed",
-                      placeholder="Street or address — e.g. Santa Anita, 1032 Hampton Rd (blank = all of Arcadia)")
+                      placeholder="Street, address or owner — e.g. Santa Anita, 1032 Hampton Rd (blank = all of Arcadia)")
     c1, c2 = st.columns(2)
     show = c1.segmented_control("Show", ["No battery", "All solar"], key="ar_show", default="No battery",
                                 label_visibility="collapsed")
@@ -85,7 +98,9 @@ def arcadia_page():
     if q.strip():
         n = re.sub(r"[^A-Z0-9 ]", "", q.upper()).strip()
         hits = hits[hits["address"].str.contains(re.escape(n), regex=True)
-                    | hits["street"].str.contains(re.escape(n), regex=True)]
+                    | hits["street"].str.contains(re.escape(n), regex=True)
+                    | hits.get("owner", pd.Series("", index=hits.index)).fillna("").str.upper()
+                    .str.replace(r"[^A-Z0-9 ]", "", regex=True).str.contains(re.escape(n), regex=True)]
     if inst and inst != "All installers":
         hits = hits[hits["installer"].replace("", "Installer not listed") == inst]
     total, n_bat = len(hits), int(hits["has_battery"].sum())

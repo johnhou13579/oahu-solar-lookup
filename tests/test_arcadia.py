@@ -47,3 +47,12 @@ def test_geometry_helpers():
     sq = [[0, 0], [2, 0], [2, 2], [0, 2]]
     assert A._area(sq) == 4 and A._centroid(sq) == (1, 1)
     assert A._inside(1, 1, sq) and not A._inside(3, 1, sq)
+
+
+def test_owner_from_permit_lines():
+    rec = {"lines": ["JING JIANG", "763 CARRIAGE HOUSE DR", "SOLARMAX", "RENEWABLE ENERGY", "PROVIDER INC*",
+                     "Riverside", "Installation of a new ESS system"]}
+    assert A.owner(rec) == "JING JIANG"
+    # contractor first, no owner listed
+    assert A.owner({"lines": ["TLP ELECTRIC", "INTEGRATIONS INC", "DBA: INFINITY SOLAR*", "ORANGE",
+                              "Swap 1 existing 200A main electrical"]}) is None

@@ -175,6 +175,33 @@ def kind(r: dict) -> str | None:
     return None
 
 
+OWNER_ADDR = re.compile(r"^\d+[A-Z]?(?:-\d+)?\s+(?:[NSEW]\s+)?[A-Z0-9][A-Z0-9 .#'/-]*$")
+
+
+def owner(r: dict) -> str | None:
+    """The owner's name, when the permit lists it: name line(s), then their street address, before the contractor."""
+    lines = r["lines"]
+    star = next((i for i, l in enumerate(lines) if l.endswith("*")), len(lines))
+    for i in range(1, min(4, star)):
+        if OWNER_ADDR.match(lines[i]) and not re.search(r"\b(AMP|KW|PANEL|SQ|FT)\b", lines[i]):
+            name = " ".join(x.strip() for x in lines[:i])
+            return name if not re.search(r"[\d*$:]", name) and 3 <= len(name) <= 70 else None
+    return None
+
+
+def owners() -> dict[str, tuple[str, str, str]]:
+    """{apn: (date, name, permit)}: the latest owner named on any of the lot's permits."""
+    out = {}
+    for pdf in sorted((WORK / "pdf").glob("*.pdf")):
+        for r in parse_report(_text(pdf)):
+            name = owner(r)
+            if name and r["apn"]:
+                d = datetime.strptime(r["date"], "%m/%d/%Y").date().isoformat()
+                if r["apn"] not in out or d >= out[r["apn"]][0]:
+                    out[r["apn"]] = (d, name, r["permit"])
+    return out
+
+
 def permits() -> list[dict]:
     out = []
     for pdf in sorted((WORK / "pdf").glob("*.pdf")):
@@ -331,7 +358,7 @@ def census(addresses: dict[str, str]) -> dict[str, tuple[float, float]]:
 SCHEMA = """
 CREATE TABLE homes (key TEXT PRIMARY KEY, apn TEXT, address TEXT, street TEXT, lat REAL, lon REAL, spot TEXT,
     solar_year TEXT, installer TEXT, installers TEXT, has_battery INTEGER, battery_date TEXT, kw REAL,
-    solar_source TEXT, permits TEXT);
+    solar_source TEXT, permits TEXT, owner TEXT, owner_date TEXT);
 CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
 """
 
@@ -358,6 +385,7 @@ def build(fetch: bool = True) -> dict:
     houses = {a: tuple(v) for a, v in _cached("buildings", lambda: buildings(lots)).items()}
     unplaced = {k: (v[0]["address"]) for k, v in by.items() if k not in lots}
     street = {k: tuple(p) for k, p in _cached("census", lambda: census(unplaced)).items()}
+    named = owners()
     rows = []
     for key, v in by.items():
         lot = lots.get(key)
@@ -384,13 +412,14 @@ def build(fetch: bool = True) -> dict:
                      int(bool(bat)), (bat[0]["date"] if bat else ""), (kws[-1] if kws else None),
                      "new system" if new else "seen on another permit",
                      json.dumps([{k: p[k] for k in ("date", "permit", "section", "kind", "installer", "desc")}
-                                 for p in v])))
+                                 for p in v]),
+                     *(named.get(key, ("", "", ""))[1::-1])))
     DB.parent.mkdir(parents=True, exist_ok=True)
     tmp = DB.with_suffix(".building")
     tmp.unlink(missing_ok=True)
     con = sqlite3.connect(tmp)
     con.executescript(SCHEMA)
-    con.executemany("INSERT INTO homes VALUES (" + ",".join("?" * 15) + ")", rows)
+    con.executemany("INSERT INTO homes VALUES (" + ",".join("?" * 17) + ")", rows)
     reports = sorted(p.stem for p in (WORK / "pdf").glob("*.pdf"))
     last = max(p["date"] for p in ps) if ps else ""
     first = min(p["date"] for p in ps) if ps else ""

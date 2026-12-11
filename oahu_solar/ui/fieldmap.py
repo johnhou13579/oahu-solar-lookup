@@ -44,7 +44,8 @@ def render(homes: list[dict], bounds, route: bool, sig: str, height: int = 760, 
     (sync) so phone and laptop share them, else in this browser's own storage; either way they survive restarts.
     me: (lat, lon) of the phone, drawn as a blue "You" dot.
     follow: the whole island on one map that opens where you are; the list shows the homes in view, nearest to the
-    middle first. Homes may then be compact [key, addr, lat, lon, status, meta, np] (the rest is filled in here).
+    middle first. Homes may then be compact [key, addr, lat, lon, status, meta, np, battery permits] (the rest is
+    filled in here); battery permits (optional): [[permit, date, status, work], …] from the City's new permit site.
     np (optional): what to search the City's new permit site for (the lot's TMK), for the 🆕 Permits button.
     phone: 🚪 Not home homes get 📞 Find phone (sent to the page's phone bridge, see brand.py); phones: {key: result}.
     Every home can carry 💬 notes, kept like the door-knock marks."""
@@ -175,11 +176,20 @@ const Saved = {{
   }},
 }};
 
+function batPermits(ps) {{  // [[permit, date, status, work], …] from the City's new permit site, oldest first
+  if (!ps || !ps.length) return {{}};
+  const p = ps[ps.length - 1];
+  return {{verdict: `Battery permit ${{p[0]}} (${{p[1]}}) · ${{p[2]}}`,
+          details: ps.slice().reverse().map(q => `<div>🔋 <b>${{esc(q[0])}}</b> · ${{esc(q[1])}} · ${{esc(q[2])}}`
+            + (q[3] ? ` — ${{esc(q[3])}}` : "") + `</div>`).join("")}};
+}}
+
 async function boot() {{
   const C = ["nobat", "bat", "todo", "err", "nosolar"];
   let H = D.homes.map(x => Array.isArray(x) ? {{key: x[0], addr: x[1], lat: x[2], lon: x[3], status: C[x[4]], meta: x[5],
     dist: "", details: "", go: "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(x[1] + ", " + D.place),
-    city: `<a href="/?a=${{encodeURIComponent(x[1])}}" target="_blank">🏛 Look up</a>`, np: x[6]}} : x), note = "";
+    city: `<a href="/?a=${{encodeURIComponent(x[1])}}" target="_blank">🏛 Look up</a>`, np: x[6], ...batPermits(x[7])}} : x),
+    note = "";
   H.forEach(h => {{ if (D.phones[h.key]) h.phones = D.phones[h.key]; }});
   if (D.knock) {{
     try {{

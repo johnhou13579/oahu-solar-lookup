@@ -2,6 +2,8 @@
 headless = true
 port = 8501
 maxUploadSize = 50
+# Compress what goes to the browser: the whole-island map + list is about 2 MB of text, a fifth of that compressed
+enableWebsocketCompression = true
 
 [browser]
 gatherUsageStats = false

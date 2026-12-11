@@ -64,7 +64,8 @@ in the app's one-day memory cache, never in a database.
   every Sunrun/Vivint home already on it (🟢 no battery, 🔴 battery, grey not settled; teal knocked, orange not home,
   brown not interested). It opens where you are (blue "You" dot that follows you; back where you left it if that was
   in the last 20 minutes), you drag and zoom it anywhere, the color chips filter it, and the list under it shows the
-  homes on screen, nearest to the middle first (40 at most; zoom in to narrow it). 📍 goes back to you; the search box
+  homes on screen, nearest to the middle first (40 at most; zoom in to narrow it). Red homes show their battery permit from the
+  City's new permit system (number, date, status; every battery permit and its work under Permit details). 📍 goes back to you; the search box
   finds an address. **Area** searches a street, neighborhood or ZIP. Results show as a map with a scrolling list (stacked on a phone, list on the left on a
   desktop): tap a home to find its dot, tap a dot to find the home. One color key (🟢 no battery — knock,
   🔴 has battery, grey not checked, dark grey couldn't read, 🟣 no solar found) colors the dots and the list, and tapping a color hides

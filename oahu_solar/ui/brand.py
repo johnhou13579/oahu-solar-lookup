@@ -677,6 +677,12 @@ def _ago(iso: str) -> str:
     return "today" if d < 1 else "yesterday" if d < 2 else f"{d} days ago"
 
 
+def _short(desc: str) -> str:
+    """A permit's work description without the (BP #…) [TMK: …] boilerplate, cut to fit a list line."""
+    d = re.sub(r"\(BP #\d+\)|\[TMK:[^\]]*\]|ON-LINE PERMIT|\s+", " ", desc).strip(" -/")
+    return d[:110] + ("…" if len(d) > 110 else "")
+
+
 _CODE = {s: i for i, s in enumerate(("nobat", "bat", "todo", "err", "nosolar"))}  # fieldmap's compact homes
 
 
@@ -685,7 +691,7 @@ def _island_map(df: pd.DataFrame) -> None:
     on screen, and the color chips filter both."""
     _restore(df)
     _portal(df, df)
-    checked = st.session_state.get("sr_checked", {})
+    checked, new = st.session_state.get("sr_checked", {}), st.session_state.get("sr_new", {})
     homes = []
     for r in df.itertuples():
         if pd.isna(r.lat):
@@ -696,7 +702,9 @@ def _island_map(df: pd.DataFrame) -> None:
         place = (r.area or r.town).title()
         homes.append([r.property_key, r.display_address, round(float(r.lat), 5), round(float(r.lon), 5),
                       _CODE[F.EMOJI_TO_STATUS.get(_status(r.property_key), "err")],
-                      _pitch(r, with_status=False) + (f" · {place}" if place else ""), r.tmk or r.display_address])
+                      _pitch(r, with_status=False) + (f" · {place}" if place else ""), r.tmk or r.display_address]
+                     + ([[[p["permit"], p["issued"] or p["created"], p["status"], _short(p["desc"])]
+                          for p in new[r.property_key]]] if r.property_key in new else []))
     sync = _sync()
     F.render(homes, None, route=False, sig="island", sync=sync, follow=True, phone=True,
              phones=_phones_all(sync), height=1060)

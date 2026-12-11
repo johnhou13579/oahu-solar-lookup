@@ -36,14 +36,20 @@ def city_button(url: str) -> str:
 
 
 def render(homes: list[dict], bounds, route: bool, sig: str, height: int = 760,  # 760 fits a phone screen
-           sync: dict | None = None, place: str = "HI", knock: bool = True, me: tuple | None = None):
+           sync: dict | None = None, place: str = "HI", knock: bool = True, me: tuple | None = None,
+           follow: bool = False, phone: bool = False, phones: dict | None = None):
     """homes: dicts with key, addr, lat, lon, status, meta, verdict, dist, go, city (HTML), details (HTML).
 
     knock: no-battery homes get ✓ Knocked / 🚪 Not home / ✋ Not interested. Each tap is kept with its time in Supabase
     (sync) so phone and laptop share them, else in this browser's own storage; either way they survive restarts.
-    me: (lat, lon) of the phone, drawn as a blue "You" dot."""
+    me: (lat, lon) of the phone, drawn as a blue "You" dot.
+    follow: the whole island on one map that opens where you are; the list shows the homes in view, nearest to the
+    middle first. Homes may then be compact [key, addr, lat, lon, status, meta] (the rest is filled in here).
+    phone: 🚪 Not home homes get 📞 Find phone (sent to the page's phone bridge, see brand.py); phones: {key: result}.
+    Every home can carry 💬 notes, kept like the door-knock marks."""
     data = json.dumps({"homes": homes, "bounds": bounds, "route": route, "sig": sig, "sync": sync,
                        "place": place, "knock": knock, "visits": VISITS, "me": me,
+                       "follow": follow, "phone": phone, "phones": phones or {},
                        "statuses": {k: [c, lab, line] for k, (c, lab, line) in STATUSES.items()}}
                       ).replace("</", "<\\/")
     qcss = Q.CSS.replace("<style>", "").replace("</style>", "")
@@ -72,6 +78,7 @@ html,body {{margin:0;height:100%;font:14px system-ui,-apple-system,sans-serif;co
 #map {{height:300px;flex:none;border-radius:10px;border:1px solid #ddd}}
 #list {{flex:1;overflow-y:auto;min-height:0;border:1px solid #e3e3e3;border-radius:10px;
         -webkit-overflow-scrolling:touch}}
+.follow #map {{height:480px}}
 @media (min-width:760px) {{
   #body {{flex-direction:row-reverse}}
   #map {{height:auto;flex:1}}
@@ -98,9 +105,20 @@ summary {{color:#555;cursor:pointer}}
 .locate {{background:#fff;border:2px solid #0003;border-radius:6px;width:34px;height:34px;font-size:17px;cursor:pointer}}
 .leaflet-popup-content {{margin:9px 11px;font-size:13px}}
 .lblw {{background:none;border:0}}
+.notes {{margin-top:5px;font-size:12.5px;color:#333}}
+.notes div {{background:#fffde7;border-left:3px solid #fbc02d;padding:3px 6px;margin-top:3px;border-radius:3px}}
+.notes small {{color:#888}}
+.noteform {{display:flex;gap:6px;margin-top:6px}}
+.noteform textarea {{flex:1;min-height:38px;font:14px system-ui,sans-serif;padding:5px;border:1px solid #ccc;border-radius:6px}}
+.noteform button {{padding:0 12px;border:0;border-radius:6px;background:#263238;color:#fff;font:600 13px system-ui}}
+.phones {{margin-top:6px;font-size:13px;background:#e8f5e9;border-radius:6px;padding:5px 7px}}
+.phones a {{display:inline-block;margin:3px 8px 0 0;padding:4px 8px;background:#2e7d32;color:#fff;border-radius:6px;
+  text-decoration:none;font-weight:600}}
+.phones small {{color:#555}}
+#lhead {{padding:6px 10px;font-size:12px;color:#666;border-bottom:1px solid #eee;background:#fafafa}}
 .lbl {{display:inline-block;background:#fff;border:2px solid;border-radius:5px;padding:0 4px;font:700 12px/14px system-ui,
   sans-serif;color:#111;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.35);cursor:pointer}}
-</style></head><body>
+</style></head><body class="{'follow' if follow else ''}">
 <div id="wrap"><div id="key"></div><div id="body"><div id="map"></div><div id="list"></div></div></div>
 <script>
 const D = JSON.parse({json.dumps(data)});
@@ -119,36 +137,55 @@ const api = (q, opt = {{}}) => fetch(SY.url + "/rest/v1/saved_homes" + q, {{...o
   Authorization: "Bearer " + SY.key, "Content-Type": "application/json", ...(opt.headers || {{}})}}}})
   .then(r => {{ if (!r.ok) throw new Error("sync " + r.status); return r; }});
 const slim = h => ({{...h, dist: "", details: ""}});
+const KEPT = "kept";  // row status of a home with only notes (or a phone lookup), no door-knock outcome
+const keep = v => VIS.has(v.status) || (v.notes && v.notes.length);
 const Saved = {{
-  async marks() {{  // {{key: {{status, visits}}}} for the homes with a door-knock outcome
-    const loc = localLoad(), mine = Object.entries(loc).filter(([k, v]) => VIS.has(v.status));
-    if (!SY) return Object.fromEntries(mine.map(([k, v]) => [k, {{status: v.status, visits: v.visits || []}}]));
+  async marks() {{  // {{key: {{status, visits, notes}}}} for the homes with a door-knock outcome or a note
+    const loc = localLoad(), mine = Object.entries(loc).filter(([k, v]) => keep(v));
+    if (!SY) return Object.fromEntries(mine.map(([k, v]) => [k, {{status: v.status, visits: v.visits || [], notes: v.notes || []}}]));
     if (mine.length)  // this device's marks from before sync: move them up
       await api("?on_conflict=key", {{method: "POST", headers: {{Prefer: "resolution=merge-duplicates,return=minimal"}},
         body: JSON.stringify(mine.map(([k, v]) => ({{key: k, data: slim(v), status: v.status}})))}});
     if (Object.keys(loc).length) localKeep({{}});
-    const rows = await (await api("?select=key,status,visits:data->visits&status=in.(" + [...VIS].join(",") + ")")).json();
-    return Object.fromEntries(rows.map(x => [x.key, {{status: x.status, visits: x.visits || []}}]));
+    const rows = await (await api("?select=key,status,visits:data->visits,notes:data->notes&status=in.("
+                                  + [...VIS, KEPT].join(",") + ")")).json();
+    return Object.fromEntries(rows.map(x => [x.key, {{status: x.status, visits: x.visits || [], notes: x.notes || []}}]));
   }},
   async visit(h, outcome) {{  // record a door-knock (outcome) or take back the last one (null); returns the new status
     const visits = [...(h.visits || [])];
     if (outcome) visits.push({{at: new Date().toISOString(), o: outcome}}); else visits.pop();
     const status = outcome || (visits.length ? visits[visits.length - 1].o : "nobat");
-    const row = {{...slim(h), status, visits}};
-    if (!SY) {{ const sv = localLoad(); sv[h.key] = row; localKeep(sv); }}
-    else await api("?on_conflict=key", {{method: "POST", headers: {{Prefer: "resolution=merge-duplicates,return=minimal"}},
-      body: JSON.stringify([{{key: h.key, data: row, status}}])}});
+    await this.put(h, {{status, visits}});
     h.visits = visits;
     return status;
+  }},
+  async note(h, text) {{  // add a note (text) or delete one (a number: its place in the list)
+    const notes = [...(h.notes || [])];
+    if (typeof text === "number") notes.splice(text, 1); else notes.push({{at: new Date().toISOString(), text}});
+    await this.put(h, {{status: h.status, visits: h.visits || [], notes}});
+    h.notes = notes;
+  }},
+  async put(h, ch) {{  // save one home's row; the row's status says whether it has a knock outcome or only notes
+    const row = {{...slim(h), visits: h.visits || [], notes: h.notes || [], ...ch}};
+    const rs = VIS.has(row.status) ? row.status : (row.notes.length || row.phones) ? KEPT : "nobat";
+    if (!SY) {{ const sv = localLoad(); sv[h.key] = {{...row, status: rs}}; localKeep(sv); }}
+    else await api("?on_conflict=key", {{method: "POST", headers: {{Prefer: "resolution=merge-duplicates,return=minimal"}},
+      body: JSON.stringify([{{key: h.key, data: row, status: rs}}])}});
   }},
 }};
 
 async function boot() {{
-  let H = D.homes, note = "";
+  const C = ["nobat", "bat", "todo", "err", "nosolar"];
+  let H = D.homes.map(x => Array.isArray(x) ? {{key: x[0], addr: x[1], lat: x[2], lon: x[3], status: C[x[4]], meta: x[5],
+    dist: "", details: "", go: "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(x[1] + ", " + D.place),
+    city: `<a href="/?a=${{encodeURIComponent(x[1])}}" target="_blank">🏛 Look up</a>`}} : x), note = "";
+  H.forEach(h => {{ if (D.phones[h.key]) h.phones = D.phones[h.key]; }});
   if (D.knock) {{
     try {{
       const m = await Saved.marks();
-      H.forEach(h => {{ const v = m[h.key]; if (v && h.status === "nobat") {{ h.status = v.status; h.visits = v.visits; }} }});
+      H.forEach(h => {{ const v = m[h.key]; if (!v) return;
+        if (h.status === "nobat" && VIS.has(v.status)) {{ h.status = v.status; h.visits = v.visits; }}
+        h.notes = v.notes; }});
     }} catch (e) {{ note = "⚠ couldn't load your door-knock marks"; }}
   }}
   main(H, note);
@@ -187,20 +224,24 @@ const map = L.map("map", {{zoomControl: true}});
 L.tileLayer("https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png",
   {{maxZoom: 19, attribution: "© OpenStreetMap"}}).addTo(map);
 const saved = JSON.parse(store.getItem("fm_view") || "null");
-if (saved && saved.sig === D.sig) map.setView(saved.c, saved.z);
+let placed = true;
+if (saved && saved.sig === D.sig && !(D.follow && Date.now() - (saved.t || 0) > 20 * 60000)) map.setView(saved.c, saved.z);
+else if (D.follow) {{ map.setView([21.45, -157.98], 11); placed = false; }}  // moved to where you are once that's known
 else if (D.bounds) map.fitBounds(D.bounds, {{padding: [18, 18]}});
 else map.setView([21.45, -157.98], 10);
-map.on("moveend", () => store.setItem("fm_view", JSON.stringify({{sig: D.sig, c: map.getCenter(), z: map.getZoom()}})));
+map.on("moveend", () => store.setItem("fm_view", JSON.stringify({{sig: D.sig, c: map.getCenter(), z: map.getZoom(), t: Date.now()}})));
 
 if (D.route && H.length > 1)
   L.polyline(H.filter(h => h.lat != null).map(h => [h.lat, h.lon]),
              {{color: "#ff9800", weight: 3, opacity: .7, dashArray: "6 6"}}).addTo(map);
 
 const base = h => ({{color: "#fff", weight: 2, dashArray: null}});  // color = status only
+const R = D.follow ? 6 : 8;  // dot size; the whole-island map has thousands, drawn on one canvas so it stays quick
+const canvas = D.follow ? L.canvas({{padding: .3, tolerance: 6}}) : undefined;
 const marks = H.map((h, i) => {{
   if (h.lat == null) return null;
   // dots we couldn't put on a building sit at the lot center (said in the label, not the color)
-  const m = L.circleMarker([h.lat, h.lon], {{radius: 8, fillOpacity: .95, fillColor: S[h.status][0],
+  const m = L.circleMarker([h.lat, h.lon], {{radius: R, fillOpacity: .95, fillColor: S[h.status][0], renderer: canvas,
                                              ...base(h)}}).addTo(map);
   m.bindTooltip(h.addr + (h.spot === "lot" ? " (lot center)" : h.spot === "street" ? " (approximate)" : ""),
                 {{direction: "top"}});
@@ -210,8 +251,11 @@ const marks = H.map((h, i) => {{
 
 // house-number labels on the homes worth knocking, where they fit without covering each other
 const LABEL = new Set(["nobat", ...VIS]), LABEL_ZOOM = 16;
-const labels = H.map((h, i) => {{
-  if (h.lat == null || !LABEL.has(h.status)) return null;
+const labels = [];
+function label(i) {{
+  const h = H[i];
+  if (labels[i] !== undefined) return labels[i];
+  if (h.lat == null || !LABEL.has(h.status)) return labels[i] = null;
   const t = (h.addr.match(/^[0-9]+(?:-[0-9]+)?[A-Z]?(?= )/) || [h.addr])[0];
   const w = t.length * 7 + 12;
   const m = L.marker([h.lat, h.lon], {{keyboard: false, zIndexOffset: 1000, icon: L.divIcon({{className: "lblw",
@@ -219,11 +263,13 @@ const labels = H.map((h, i) => {{
     iconSize: [w, 18], iconAnchor: [w / 2, 30]}})}});
   m.on("click", () => select(i, "map"));
   m._w = w;
-  return m;
-}});
+  return labels[i] = m;
+}}
 function placeLabels() {{
-  const z = map.getZoom(), size = map.getSize(), taken = [];
-  const order = labels.map((m, i) => i).filter(i => labels[i]);
+  const z = map.getZoom(), size = map.getSize(), taken = [], vb = map.getBounds().pad(.1);
+  const keep = new Set();
+  const order = z < LABEL_ZOOM ? [] :
+    H.map((h, i) => i).filter(i => H[i].lat != null && vb.contains([H[i].lat, H[i].lon]) && label(i));
   let sel = -1; try {{ sel = cur; }} catch (e) {{}}  // the selected home's label wins a tight spot
   if (sel >= 0) order.sort((a, b) => (b === sel) - (a === sel));
   for (const i of order) {{
@@ -236,12 +282,14 @@ function placeLabels() {{
            !taken.some(t => b[0] < t[2] && b[2] > t[0] && b[1] < t[3] && b[3] > t[1]);
       if (ok) taken.push(b);
     }}
-    ok ? (map.hasLayer(m) || m.addTo(map)) : map.removeLayer(m);
+    if (ok) {{ keep.add(i); map.hasLayer(m) || m.addTo(map); }}
   }}
+  labels.forEach((m, i) => {{ if (m && !keep.has(i) && map.hasLayer(m)) map.removeLayer(m); }});
 }}
 map.on("zoomend moveend resize", placeLabels);
 
 // my location (needs https on a phone)
+map.createPane("me").style.zIndex = 650;  // the blue You dot, above the house-number labels
 const Loc = L.Control.extend({{onAdd() {{
   const b = L.DomUtil.create("button", "locate"); b.title = "Show my location"; b.textContent = "📍";
   L.DomEvent.disableClickPropagation(b);
@@ -250,7 +298,7 @@ const Loc = L.Control.extend({{onAdd() {{
     navigator.geolocation.getCurrentPosition(p => {{
       const ll = [p.coords.latitude, p.coords.longitude];
       if (window._me) window._me.setLatLng(ll);
-      else window._me = L.circleMarker(ll, {{radius: 7, color: "#fff", weight: 3, fillColor: "#1e88e5", fillOpacity: 1}})
+      else window._me = L.circleMarker(ll, {{radius: 7, color: "#fff", weight: 3, fillColor: "#1e88e5", fillOpacity: 1, pane: "me"}})
         .addTo(map).bindTooltip("You");
       map.setView(ll, Math.max(map.getZoom(), 17));
     }}, () => alert("Couldn't get your location. On a phone this needs the https link."),
@@ -259,7 +307,15 @@ const Loc = L.Control.extend({{onAdd() {{
   return b;
 }}}});
 new Loc({{position: "topleft"}}).addTo(map);
-if (D.me) window._me = L.circleMarker(D.me, {{radius: 7, color: "#fff", weight: 3, fillColor: "#1e88e5", fillOpacity: 1}})
+if (D.follow && navigator.geolocation)
+  navigator.geolocation.watchPosition(p => {{
+    const ll = [p.coords.latitude, p.coords.longitude];
+    if (window._me) window._me.setLatLng(ll);
+    else window._me = L.circleMarker(ll, {{radius: 7, color: "#fff", weight: 3, fillColor: "#1e88e5", fillOpacity: 1, pane: "me",
+                                          interactive: false}}).addTo(map);
+    if (!placed) {{ placed = true; map.setView(ll, 17); }}
+  }}, () => {{}}, {{enableHighAccuracy: true, maximumAge: 15000}});
+if (D.me) window._me = L.circleMarker(D.me, {{radius: 7, color: "#fff", weight: 3, fillColor: "#1e88e5", fillOpacity: 1, pane: "me"}})
   .addTo(map).bindTooltip("You");
 
 // find an address: a home on the list jumps to its dot; any other address gets a pin, with the nearest dot named
@@ -305,14 +361,30 @@ const Find = L.Control.extend({{onAdd() {{
 new Find({{position: "topright"}}).addTo(map);
 
 // --- list --------------------------------------------------------------------------------------------
+// Normally every home, in order. On the whole-island map (D.follow): the homes on screen, nearest to the middle first,
+// redrawn as you move the map, with the selected home kept on top.
 const list = document.getElementById("list");
 const when = iso => new Date(iso).toLocaleString([], {{month: "short", day: "numeric", hour: "numeric", minute: "2-digit"}});
 const OUT = {{done: "✓ Knocked", nothome: "🚪 Not home", noint: "✋ Not interested"}};
-const itemHTML = (h, i) => `
-  <div class="item ${{VIS.has(h.status) ? "visited" : ""}}${{i === cur ? " sel" : ""}}" id="it${{i}}" data-i="${{i}}">
+const FOLLOW_MAX = 40;
+const tel = n => `(${{n.slice(0, 3)}}) ${{n.slice(3, 6)}}-${{n.slice(6)}}`;
+const phonesHTML = p => p.nomatch ? `<div class="phones">📞 BatchData found no one at this address.</div>` :
+  `<div class="phones">📞 <b>${{esc(p.name || p.owner)}}</b>`
+  + (p.owner && p.name && p.owner.split(" ").pop() !== p.name.split(" ").pop() ? ` <small>(owner on record: ${{esc(p.owner)}})</small>` : "")
+  + (p.flags.includes("litigator") ? `<br><b style="color:#c62828">⚠ Known phone-law litigator: don't call or text.</b>` : "")
+  + (p.flags.includes("deceased") ? ` <small>(listed as deceased)</small>` : "")
+  + `<br>` + (p.ok.length ? p.ok.map(x => `<a href="tel:+1${{esc(x.n)}}">${{tel(x.n)}} <small style="color:#dfd">${{x.type}}</small></a>`).join("")
+             : "No number that's safe to call.")
+  + (p.left_out ? `<br><small>${{p.left_out}} more left out: disconnected or on the Do Not Call list.</small>` : "")
+  + `<br><small>Looked up ${{when(p.at)}}</small></div>`;
+const notesHTML = h => (h.notes || []).length ? `<div class="notes">` + h.notes.map((n, j) =>
+  `<div>💬 ${{esc(n.text)}} <small>· ${{when(n.at)}} · <a href="#" data-delnote="${{j}}" style="color:#888">delete</a></small></div>`).join("")
+  + `</div>` : "";
+const itemHTML = (h, i, n) => `
+  <div class="item ${{VIS.has(h.status) ? "visited" : ""}}${{i === cur ? " sel" : ""}}" id="it${{i}}" data-i="${{i}}" data-n="${{n}}">
     <span class="dot" style="background:${{S[h.status][0]}}"></span>
     <div class="main">
-      <div class="addr"><span class="n">${{i + 1}}</span>${{esc(h.addr)}} <span class="dist">${{h.dist || ""}}</span></div>
+      <div class="addr"><span class="n">${{n}}</span>${{esc(h.addr)}} <span class="dist">${{h.dist || ""}}</span></div>
       <div class="meta">${{esc(h.meta)}}</div>
       ${{h.owner ? `<div class="meta">👤 ${{esc(h.owner)}}</div>` : ""}}
       ${{h.owner_note ? `<div class="meta" style="color:#888;font-size:11.5px">${{esc(h.owner_note)}}</div>` : ""}}
@@ -327,62 +399,122 @@ const itemHTML = (h, i) => `
           + ` title="${{h.status === o ? "Tap again to take it back" : ""}}">${{lab}}</button>`).join("") + `</div>` : ""}}
       ${{h.visits && h.visits.length ? `<div class="last">Last: ${{OUT[h.visits[h.visits.length - 1].o]}} · `
         + `${{when(h.visits[h.visits.length - 1].at)}}${{h.visits.length > 1 ? ` · ${{h.visits.length}} visits` : ""}}</div>` : ""}}
+      ${{h.phones ? phonesHTML(h.phones) : ""}}
+      ${{notesHTML(h)}}
+      ${{D.knock ? `<div class="btns2"><button data-note>💬 ${{h._noting ? "Cancel" : "Add note"}}</button>`
+        + (D.phone && h.status === "nothome" && !h.phones ? `<button data-phone>📞 Find phone</button>` : "") + `</div>` : ""}}
+      ${{h._noting ? `<div class="noteform"><textarea placeholder="e.g. Talk to wife, come back after 5"></textarea>`
+        + `<button data-savenote>Save</button></div>` : ""}}
       ${{h.details ? `<details><summary>Permit details</summary>${{h.details}}</details>` : ""}}
     </div>
   </div>`;
-let cur = -1;
-list.innerHTML = H.length ? H.map(itemHTML).join("") : `<div class="empty">No homes to show.</div>`;
+let cur = -1, quiet = false;
+function drawList() {{
+  let idx;
+  if (!D.follow) idx = H.map((h, i) => i).filter(i => !hidden.has(H[i].status));
+  else {{
+    const vb = map.getBounds(), c = map.getCenter();
+    idx = H.map((h, i) => i).filter(i => H[i].lat != null && !hidden.has(H[i].status) && vb.contains([H[i].lat, H[i].lon]));
+    const all = idx.length;
+    idx = idx.map(i => [map.distance(c, [H[i].lat, H[i].lon]), i]).sort((a, b) => a[0] - b[0]).slice(0, FOLLOW_MAX).map(x => x[1]);
+    if (cur >= 0 && !idx.includes(cur)) idx.unshift(cur);
+    var head = `<div id="lhead">${{all ? all.toLocaleString() + " home" + (all === 1 ? "" : "s") + " on the map"
+      + (all > FOLLOW_MAX ? ` · the ${{FOLLOW_MAX}} nearest the middle (zoom in to narrow it)` : "")
+      : "No homes here with these colors. Move the map, or tap a color above to show it."}}</div>`;
+  }}
+  list.innerHTML = (head || "") + (idx.length ? idx.map((i, k) => itemHTML(H[i], i, D.follow ? k + 1 : i + 1)).join("")
+                                   : D.follow ? "" : `<div class="empty">No homes to show.</div>`);
+}}
+function refresh(i) {{  // redraw one home's entry where it is
+  const el = document.getElementById("it" + i);
+  if (el) el.outerHTML = itemHTML(H[i], i, +el.dataset.n);
+}}
+const typing = () => [...list.querySelectorAll("textarea")].some(t => t.value.trim());
+let redraw;
+if (D.follow) map.on("moveend", () => {{
+  if (quiet) {{ quiet = false; return; }}
+  clearTimeout(redraw); redraw = setTimeout(() => typing() || drawList(), 150);
+}});
 
 list.addEventListener("click", e => {{
   const cp = e.target.closest("button[data-copy]");
   if (cp) return copy(cp);
+  const it = e.target.closest(".item"), i = it ? +it.dataset.i : -1, h = H[i];
   const vb = e.target.closest("button[data-visit]");
   if (vb) {{
-    const i = +vb.closest(".item").dataset.i, h = H[i], was = h.status, o = vb.dataset.visit;
+    const was = h.status, o = vb.dataset.visit;
     vb.disabled = true;
     Saved.visit(h, was === o ? null : o).then(now => {{
       h.status = now;
-      document.getElementById("it" + i).outerHTML = itemHTML(h, i);
-      marks[i]?.setStyle({{...base(h), fillColor: S[now][0], radius: i === cur ? 11 : 8}});
+      refresh(i);
+      marks[i]?.setStyle({{...base(h), fillColor: S[now][0], radius: i === cur ? R + 5 : R}});
       const lm = labels[i];
       if (lm) {{ const op = lm.options.icon.options;
         lm.setIcon(L.divIcon({{...op, html: op.html.replace(S[was][0], S[now][0])}})); }}
-      drawKey(); applyFilter(); placeLabels();
+      drawKey(); applyFilter(false); placeLabels();
     }}, () => {{ vb.disabled = false; alert("Couldn't save that. Check your connection and try again."); }});
     return;
   }}
-  if (e.target.closest("a,button,form,details")) return;   // the buttons do their own thing
-  const it = e.target.closest(".item"); if (it) select(+it.dataset.i, "list");
+  if (e.target.closest("button[data-note]")) {{
+    h._noting = !h._noting; refresh(i);
+    if (h._noting) document.querySelector(`#it${{i}} textarea`)?.focus();
+    return;
+  }}
+  const sv = e.target.closest("button[data-savenote]");
+  if (sv) {{
+    const text = document.querySelector(`#it${{i}} textarea`).value.trim();
+    if (!text) return;
+    sv.disabled = true;
+    Saved.note(h, text).then(() => {{ h._noting = false; refresh(i); }},
+      () => {{ sv.disabled = false; alert("Couldn't save the note. Check your connection and try again."); }});
+    return;
+  }}
+  const dn = e.target.closest("[data-delnote]");
+  if (dn) {{
+    e.preventDefault();
+    if (!confirm("Delete this note?")) return;
+    Saved.note(h, +dn.dataset.delnote).then(() => refresh(i), () => alert("Couldn't delete it. Try again."));
+    return;
+  }}
+  const pb = e.target.closest("button[data-phone]");
+  if (pb) {{
+    if (!confirm(`Look up the phone numbers for ${{h.addr}}? Uses about 7¢ of BatchData credit.`)) return;
+    pb.disabled = true; pb.textContent = "Looking up…";
+    window.parent.postMessage({{osl: "phone", key: h.key, n: Date.now()}}, "*");  // brand.py's bridge does the lookup
+    return;
+  }}
+  if (e.target.closest("a,button,form,details,textarea")) return;   // the buttons do their own thing
+  if (it) select(i, "list");
 }});
-list.addEventListener("scroll", () => store.setItem("fm_scroll", JSON.stringify({{sig: D.sig, y: list.scrollTop}})));
-const sc = JSON.parse(store.getItem("fm_scroll") || "null");
-if (sc && sc.sig === D.sig) list.scrollTop = sc.y;
+if (!D.follow) {{
+  list.addEventListener("scroll", () => store.setItem("fm_scroll", JSON.stringify({{sig: D.sig, y: list.scrollTop}})));
+}}
 
 function select(i, from) {{
   if (cur >= 0) {{
     document.getElementById("it" + cur)?.classList.remove("sel");
-    marks[cur]?.setStyle({{radius: 8, ...base(H[cur])}});
+    marks[cur]?.setStyle({{radius: R, ...base(H[cur])}});
   }}
   cur = i; store.setItem("fm_sel", JSON.stringify({{sig: D.sig, i}}));
   placeLabels();
+  if (D.follow && !document.getElementById("it" + i)) drawList();
   const it = document.getElementById("it" + i); it?.classList.add("sel");
   const m = marks[i];
   if (m) {{
-    m.setStyle({{radius: 13, color: "#111", weight: 4, dashArray: null}}); m.bringToFront();
-    if (from === "list") map.panTo(m.getLatLng(), {{animate: true}});
+    m.setStyle({{radius: R + 5, color: "#111", weight: 4, dashArray: null}}); m.bringToFront();
+    if (from === "list") {{ quiet = D.follow; map.panTo(m.getLatLng(), {{animate: true}}); }}
     m.openTooltip();
   }}
   if ((from === "map" || from === "find") && it) list.scrollTo({{top: it.offsetTop - list.offsetTop - 6, behavior: "smooth"}});
 }}
-const ss = JSON.parse(store.getItem("fm_sel") || "null");
-if (ss && ss.sig === D.sig && ss.i < H.length) select(ss.i, "restore");
 
-function applyFilter() {{
+function applyFilter(redrawList = true) {{
   H.forEach((h, i) => {{
-    const off = hidden.has(h.status);
-    document.getElementById("it" + i).style.display = off ? "none" : "";
-    if (marks[i]) off ? map.removeLayer(marks[i]) : marks[i].addTo(map);
+    const m = marks[i]; if (!m) return;
+    const off = hidden.has(h.status), on = map.hasLayer(m);
+    if (off && on) map.removeLayer(m); else if (!off && !on) m.addTo(map);
   }});
+  if (redrawList) drawList();
   placeLabels();
 }}
 
@@ -396,6 +528,10 @@ async function copy(b) {{
 }}
 
 drawKey(); applyFilter();
+const sc = JSON.parse(store.getItem("fm_scroll") || "null");
+if (!D.follow && sc && sc.sig === D.sig) list.scrollTop = sc.y;
+const ss = JSON.parse(store.getItem("fm_sel") || "null");
+if (ss && ss.sig === D.sig && ss.i < H.length) select(ss.i, "restore");
 }}
 boot();
 </script></body></html>""", height=height)

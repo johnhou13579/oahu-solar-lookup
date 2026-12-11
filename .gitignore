@@ -18,3 +18,7 @@ data/app.log
 *.log
 data/arcadia/
 data/portal_battery.json
+
+# API keys
+.env
+data/phones.json

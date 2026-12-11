@@ -4,23 +4,19 @@ Built for a phone while canvassing."""
 from __future__ import annotations
 
 import hashlib
-import json
 import html
 import re
 import urllib.parse
 
-import folium
 import pandas as pd
 import streamlit as st
-from branca.element import MacroElement, Template
-from folium.plugins import LocateControl
-from streamlit_folium import st_folium
 
 from .. import buildings as B
 from .. import checks as K
 from .. import config as C
 from .. import dpp
 from .. import main_contractor as M
+from .. import phones as PH
 from .. import portal as P
 from . import common as U
 from . import fieldmap as F
@@ -366,171 +362,6 @@ def _maps_link(r) -> str:
     return "https://www.google.com/maps/dir/?api=1&destination=" + urllib.parse.quote(f"{r.display_address}, HI")
 
 
-RADII = {"¼ mi": 0.25, "½ mi": 0.5, "1 mi": 1.0, "2 mi": 2.0}
-
-
-def _center(addr: str) -> tuple[float, float, str] | None:
-    """Coordinates for any Oahu address in the permit data (not just Sunrun homes). If that exact house isn't
-    there, the nearest house number on the same street is used."""
-    from ..normalize import parse_address
-    r = U.matcher().match_one(addr)
-    p = r.property or {}
-    if p.get("lat") is not None and not pd.isna(p.get("lat")):
-        return float(p["lat"]), float(p["lon"]), p.get("display_address") or addr
-    a = parse_address(addr)
-    if not a.valid:
-        return None
-    rows = U.permits_con().execute(
-        "SELECT house, lat, lon, display_address FROM properties WHERE street=? AND lat IS NOT NULL",
-        (a.street,)).fetchall()
-    if not rows:
-        return None
-    num = lambda h: int(re.sub(r"\D", "", h.split("-")[-1] if "-" in h else h) or 0)  # noqa: E731
-    want = num(a.house.rsplit("-", 1)[0] if re.search(r"-[A-Z]$", a.house) else a.house)
-    pre = a.house.split("-")[0] if re.match(r"^\d{1,3}-\d", a.house) else None
-    cand = [r for r in rows if not pre or r[0].startswith(pre + "-")] or rows
-    h, lat, lon, disp = min(cand, key=lambda r: abs(num(r[0]) - want))
-    return lat, lon, f"near {disp}"
-
-
-def _streets_like(q: str) -> list[str]:
-    """Street names (as stored) matching a typed street with no house number, e.g. 'Hakeakea' or 'hakeakea st'."""
-    from ..normalize import normalize_street
-    q = normalize_street(re.sub(r"[ʻ'‘’]", "", q.upper()))
-    con = U.permits_con()
-    exact = con.execute("SELECT 1 FROM properties WHERE street=? AND lat IS NOT NULL LIMIT 1", (q,)).fetchone()
-    if exact:
-        return [q]
-    names = [r[0] for r in con.execute(
-        "SELECT street FROM properties WHERE street LIKE ? AND lat IS NOT NULL GROUP BY street ORDER BY COUNT(*) DESC",
-        (q + "%",)).fetchall()]
-    return [n for n in names if not re.search(r"\d", n)] or names  # drop garbled entries like "HAWAII KAI DR 6584 ..."
-
-
-def _street_points(street: str):
-    import numpy as np
-    pts = U.permits_con().execute("SELECT lat, lon FROM properties WHERE street=? AND lat IS NOT NULL",
-                                  (street,)).fetchall()
-    return np.array(pts, dtype=float)
-
-
-def _dist_to_points(lat, lon, anchor) -> "np.ndarray":
-    """Miles from each (lat, lon) to the nearest anchor point (one point for an address or map tap, every
-    lot on the street for a street)."""
-    import numpy as np
-    best = np.full(len(lat), np.inf)
-    for a_lat, a_lon in anchor:
-        best = np.minimum(best, _miles(lat, lon, a_lat, a_lon))
-    return best
-
-
-def _jump():
-    """Typed address/street on the tap-map screen: move the pin there (a street jumps to its middle house)."""
-    q = st.session_state.get("sr_jump", "").strip()
-    st.session_state["sr_jump_err"] = ""
-    if not q:
-        return
-    if re.match(r"^\s*\d", q):
-        ctr = _center(q)
-        if ctr:
-            st.session_state["sr_pt"] = (round(ctr[0], 6), round(ctr[1], 6))
-            return
-    else:
-        streets = _streets_like(q)
-        if streets:
-            pts = _street_points(streets[0])
-            if len(pts):
-                # the house closest to the street's average position, so the pin lands on the street
-                mid = pts[((pts - pts.mean(axis=0)) ** 2).sum(axis=1).argmin()]
-                st.session_state["sr_pt"] = (round(float(mid[0]), 6), round(float(mid[1]), 6))
-                return
-    st.session_state["sr_jump_err"] = "Couldn't find that on the map. Check the spelling, or just tap the map."
-
-
-@st.cache_data(show_spinner=False)
-def _all_dots(_df: pd.DataFrame, version: float) -> list[tuple]:
-    """Every placed home as (lat, lon, 0 no battery / 1 battery / 2 not settled, key), for the overview on the tap map."""
-    bat, none = _portal_status(_df, version)
-    g = _df.dropna(subset=["lat", "lon"])
-    return [(round(a, 5), round(o, 5), 1 if k in bat else 0 if k in none else 2, k)
-            for a, o, k in zip(g["lat"], g["lon"], g["property_key"])]
-
-
-@st.cache_data(ttl=20, show_spinner=False)
-def _marks(sync: dict) -> dict:
-    """key -> door-knock outcome (done / nothome / noint), from the synced table."""
-    import json
-    import urllib.request
-    req = urllib.request.Request(sync["url"] + "/rest/v1/saved_homes?select=key,status&status=in.(done,nothome,noint)",
-                                 headers={"apikey": sync["key"], "Authorization": "Bearer " + sync["key"]})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        return {x["key"]: x["status"] for x in json.loads(r.read())}
-
-
-_MARK_CODE = {"done": 3, "nothome": 4, "noint": 5}
-
-
-def _dots_json(df: pd.DataFrame) -> str:
-    """The overview dots, with no-battery homes already knocked on in their outcome's color (as on the area map)."""
-    import json
-    marks = {}
-    if sync := _sync():
-        try:
-            marks = _marks(sync)
-        except Exception:
-            pass
-    dots = [[a, o, _MARK_CODE.get(marks.get(k), 0) if c == 0 else c] for a, o, c, k in _all_dots(df, _portal_version())]
-    dots.sort(key=lambda d: (1, 2, 3, 5, 4, 0).index(d[2]))  # green (still to knock) on top, then not home
-    return json.dumps(dots, separators=(",", ":"))
-
-
-class _Dots(MacroElement):
-    """All the homes as small dots, drawn on one canvas (fast with thousands); taps go through to the map."""
-    _template = Template("""{% macro script(this, kwargs) %}
-    (function () {
-      var r = L.canvas({padding: .5}), c = {{ this.colors }}, d = {{ this.data }};
-      for (var i = 0; i < d.length; i++)
-        L.circleMarker([d[i][0], d[i][1]], {renderer: r, radius: 3.5, weight: 1, color: "#fff", fillColor: c[d[i][2]],
-                       fillOpacity: .9, interactive: false}).addTo({{ this._parent.get_name() }});
-    })();
-    {% endmacro %}""")
-
-    def __init__(self, data: str):
-        super().__init__()
-        self.data = data
-        self.colors = json.dumps([F.STATUSES[k][0] for k in ("nobat", "bat", "todo", "done", "nothome", "noint")])
-
-
-def _pick_on_map(rad_mi: float, df: pd.DataFrame):
-    """A map with every home on it, to tap the search center on. Returns (lat, lon) of the last tap, or None."""
-    pt = st.session_state.get("sr_pt")
-    zoom = (13 if rad_mi > 1 else 14) if pt else 10  # fixed zoom: a bigger radius shows as a bigger circle
-    m = folium.Map(location=list(pt) if pt else [21.45, -157.98], zoom_start=zoom,
-                   tiles="OpenStreetMap", control_scale=True)
-    if pt:
-        folium.Circle(pt, radius=rad_mi * 1609.34, color="#ff8f00", weight=2, fill=True, fill_opacity=.08).add_to(m)
-        folium.Marker(pt, icon=folium.Icon(color="orange", icon="star")).add_to(m)
-    _Dots(_dots_json(df)).add_to(m)
-    LocateControl(auto_start=False, flyTo=True, keepCurrentZoomLevel=False,
-                  strings={"title": "Show my location"}).add_to(m)
-    out = st_folium(m, height=420, use_container_width=True, returned_objects=["last_clicked"],
-                     key=f"sr_pick_{rad_mi}_{pt}")  # new key = redraw when the radius or spot changes
-    click = (out or {}).get("last_clicked")
-    if click:
-        new = (round(click["lat"], 6), round(click["lng"], 6))
-        if new != pt:
-            st.session_state["sr_pt"] = new
-            st.rerun()
-    return st.session_state.get("sr_pt")
-
-
-def _miles(lat, lon, lat0, lon0):
-    import numpy as np
-    la1, lo1, la2, lo2 = map(np.radians, (lat, lon, lat0, lon0))
-    h = np.sin((la2 - la1) / 2) ** 2 + np.cos(la1) * np.cos(la2) * np.sin((lo2 - lo1) / 2) ** 2
-    return 3958.8 * 2 * np.arcsin(np.sqrt(h))
-
-
 @st.cache_data(ttl=24 * 3600, show_spinner=False)
 def _card(tmk: str, own: tuple[str, ...] | None) -> dict | None:
     g = K.get_many([tmk]).get(tmk)
@@ -560,37 +391,60 @@ def _sync() -> dict | None:
     return {"url": url, "key": key} if url and key else None
 
 
-MODES = ["Radius", "Area", "📅 Visits"]
-HOWS = ["👆 Tap map", "📍 Where I am", "Address / street"]
+MODES = ["🗺 Map", "Area", "📅 Visits"]
 
-# The phone's location, from the browser (it asks once for permission). Sends {lat, lon, acc, n} or {err, n}, where n
-# is the ask number, so 🔄 Update my location (n + 1) asks again and an old answer isn't mistaken for a new one.
-_GEO_JS = """
-export default function({ data, setStateValue }) {
-  const n = data.ask;
-  if (window.__oslGeoAsked === n) return;
-  window.__oslGeoAsked = n;
-  if (!navigator.geolocation) return setStateValue("pos", {err: "unavailable", n});
-  navigator.geolocation.getCurrentPosition(
-    p => setStateValue("pos", {lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, n}),
-    e => setStateValue("pos", {err: e.code === 1 ? "denied" : "unavailable", n}),
-    {enableHighAccuracy: true, timeout: 15000, maximumAge: 20000});
+# 📞 Find phone: the map (an iframe) posts {osl: "phone", key, n} to this page; this hands it to Python as a trigger,
+# so the BatchData key stays on the server. n is a fresh number per tap, so one tap is one lookup.
+_PHONE_JS = """
+export default function({ setTriggerValue }) {
+  window.__oslPhoneSend = setTriggerValue;
+  if (window.__oslPhoneBridge) return;
+  window.__oslPhoneBridge = true;
+  window.addEventListener("message", e => {
+    const d = e.data;
+    if (d && d.osl === "phone" && d.key) window.__oslPhoneSend("ask", {key: d.key, n: d.n});
+  });
 }
 """
-_GEO = st.components.v2.component("osl_where_am_i", js=_GEO_JS)
+_PHONE = st.components.v2.component("osl_phone_bridge", js=_PHONE_JS)
 
 
-def _where_am_i() -> tuple | str | None:
-    """(lat, lon) of the phone; "denied"/"unavailable"; or None while the browser is still answering."""
+@st.cache_data(ttl=60, show_spinner=False)
+def _phones_all(sync: dict | None) -> dict:
+    try:
+        return PH.load_all(sync)
+    except Exception:
+        return {}
+
+
+def _phone_bridge(df: pd.DataFrame) -> None:
+    """Run a 📞 Find phone tap from the map: look the home up (once ever) and keep the result."""
     ss = st.session_state
-    ask = ss.setdefault("sr_ask", 1)
-    r = _GEO(key="sr_geo", data={"ask": ask}, on_pos_change=lambda: None)
-    pos = getattr(r, "pos", None) or {}
-    if pos.get("n") != ask:
-        return None
-    return pos["err"] if "err" in pos else (round(pos["lat"], 6), round(pos["lon"], 6))
-_URL = {"m": ("sr_mode", MODES), "q": ("sr_q", None), "how": ("sr_how", HOWS), "r": ("sr_rad", list(RADII)),
-        "c": ("sr_center", None)}
+    ask = getattr(_PHONE(key="sr_phone_bridge", on_ask_change=lambda: None), "ask", None)
+    if ss.pop("sr_phone_err", None):
+        st.warning(ss.pop("sr_phone_msg", ""))
+    if not ask or ss.get("sr_phone_n") == ask.get("n"):
+        return
+    ss["sr_phone_n"] = ask.get("n")
+    sync, key = _sync(), ask.get("key")
+    if key in _phones_all(sync):
+        return
+    row = df[df["property_key"] == key]
+    if row.empty:
+        return
+    r = row.iloc[0]
+    with st.spinner(f"📞 Looking up {r.display_address}…"):
+        try:
+            res = PH.lookup(r.display_address, r.town, r.zip)
+            PH.save(sync, key, res, {"addr": r.display_address, "lat": float(r.lat), "lon": float(r.lon),
+                                     "meta": "", "go": "", "city": "", "status": "nothome"})
+        except Exception as e:
+            st.warning(str(e) if isinstance(e, RuntimeError) else "Couldn't save the phone lookup. Try again.")
+            return
+    _phones_all.clear()
+
+
+_URL = {"m": ("sr_mode", MODES), "q": ("sr_q", None)}
 
 
 def _from_url() -> None:
@@ -603,26 +457,17 @@ def _from_url() -> None:
         v = qp.get(p)
         if v and k not in ss and (ok is None or v in ok):
             ss[k] = v
-    if (pt := qp.get("pt")) and "sr_pt" not in ss:
-        try:
-            la, lo = (float(x) for x in pt.split(","))
-            ss["sr_pt"] = (la, lo)
-        except ValueError:
-            pass
-    mode = ss.get("sr_mode") or "Radius"
-    if (o := qp.get("o")) in (["Nearest", "Walking route"] if mode == "Radius" else ["House #", "Walking route"]):
-        ss.setdefault(f"sr_order_{mode}", o)
+    if (o := qp.get("o")) in ("House #", "Walking route"):
+        ss.setdefault("sr_order_Area", o)
 
 
 def _to_url() -> None:
     """Keep the current search in the address bar (no page reload), so _from_url can bring it back."""
     ss = st.session_state
     want = {p: str(ss[k]) for p, (k, _) in _URL.items() if ss.get(k)}
-    if ss.get("sr_pt"):
-        want["pt"] = f"{ss['sr_pt'][0]},{ss['sr_pt'][1]}"
-    if o := ss.get(f"sr_order_{ss.get('sr_mode') or 'Radius'}"):
+    if ss.get("sr_mode") == "Area" and (o := ss.get("sr_order_Area")):
         want["o"] = o
-    have = {p: st.query_params.get(p) for p in [*_URL, "pt", "o"] if st.query_params.get(p)}
+    have = {p: st.query_params.get(p) for p in [*_URL, "o"] if st.query_params.get(p)}
     if want != have:
         for p in have.keys() - want.keys():
             del st.query_params[p]
@@ -641,97 +486,39 @@ def brand_page():
     st.markdown("### ⭐ " + " / ".join(b.title() for b in C.YOUR_BRANDS) + " Homes")
     df = brand_homes(tuple(C.YOUR_BRANDS), B.version())
     K.configure(_sync())
-    mode = st.segmented_control("Search by", MODES, key="sr_mode", **_default("sr_mode", "Radius"),
+    mode = st.segmented_control("Search by", MODES, key="sr_mode", **_default("sr_mode", "🗺 Map"),
                                 label_visibility="collapsed")
     if mode == "📅 Visits":
         _visits_view()
         return
-    me = None  # the phone's spot, when searching around it
-    if mode == "Radius":
-        how = st.segmented_control("Center", HOWS, key="sr_how",
-                                   **_default("sr_how", "👆 Tap map"), label_visibility="collapsed")
-        rad = st.segmented_control("Radius", list(RADII), key="sr_rad", **_default("sr_rad", "½ mi"), label_visibility="collapsed")
-        rad_mi = RADII[rad or "½ mi"]
-        pts = df.dropna(subset=["lat", "lon"]).copy()
-        if how == "📍 Where I am":
-            here = _where_am_i()
-            c1, c2 = st.columns([3, 2], vertical_alignment="center")
-            if c2.button("🔄 Update my location", width="stretch"):
-                st.session_state["sr_ask"] += 1
-                st.rerun()
-            if here is None:
-                c1.info("📍 Finding where you are… allow location if your phone asks.")
-                return
-            if isinstance(here, str):
-                c1.warning("Couldn't get your location" + (" — location is blocked for this site. Allow it in the "
-                           "browser's site settings (on a phone this needs the https link), then 🔄 Update."
-                           if here == "denied" else ". Try 🔄 Update, or type an address instead."))
-                return
-            me, anchor, where = here, [here], "where you are"
-            c1.caption("Walked on? Tap 🔄 Update my location for the homes around you now.")
-        elif how == "👆 Tap map":
-            st.text_input("Jump to", key="sr_jump", on_change=_jump, label_visibility="collapsed",
-                          placeholder="Address or street to jump to (optional)")
-            if st.session_state.get("sr_jump_err"):
-                st.warning(st.session_state["sr_jump_err"])
-            st.caption("🟢 no battery · 🔴 battery · grey not settled · teal knocked · 🟠 not home · 🟤 not "
-                       "interested. Tap where you want to knock to list the "
-                       "homes around it below; 📍 (top-left) jumps to where you are.")
-            pt = _pick_on_map(rad_mi, df)
-            if not pt:
-                return
-            anchor, where = [pt], "the map pin"
-        else:
-            cq = st.text_input("Center", key="sr_center", label_visibility="collapsed",
-                               placeholder="Address or just a street — e.g. 87-890 Hakeakea St, or Hakeakea")
-            if not cq.strip():
-                st.caption("Type an address, or only a street name to cover the whole street plus the homes "
-                           "around it. Lists every Sunrun/Vivint home within that distance, nearest first.")
-                return
-            if re.match(r"^\s*\d", cq):
-                ctr = _center(cq)
-                if not ctr:
-                    st.warning("Couldn't place that address on the map. Try just the street name.")
-                    return
-                anchor, where = [ctr[:2]], ctr[2]
-            else:
-                streets = _streets_like(cq)
-                if not streets:
-                    st.warning("No street by that name in the permit data. Check the spelling.")
-                    return
-                street = streets[0] if len(streets) == 1 else st.selectbox("Street", streets, key="sr_cstreet")
-                anchor, where = _street_points(street), f"all of {street}"
-        pts["dist"] = _dist_to_points(pts["lat"].to_numpy(), pts["lon"].to_numpy(), anchor)
-        hits = pts[pts["dist"] <= rad_mi].sort_values("dist")
-        st.caption(f"Within {rad or '½ mi'} of {where}"
-                   + (" (that exact house isn't in the permit data)" if where.startswith("near") else ""))
-    else:
-        q = st.text_input("Area", key="sr_q", label_visibility="collapsed",
-                          placeholder="Street, neighborhood or ZIP — e.g. Hakeakea, Hawaii Kai, 96792")
-        if not q.strip():
-            st.caption(f"{len(df):,} homes on Oahu have a solar permit installed by "
-                       + " or ".join(b.title() for b in C.YOUR_BRANDS)
-                       + " (City permit records 2005 – Jun 2025). Search an area, or switch to Radius.")
-            return
-        hits = _search(df, q)
-        streets = hits["street"].value_counts()
-        if len(streets) > 1:
-            pick = st.selectbox("Street", ["All streets"] + list(streets.index), key="sr_street",
-                                format_func=lambda s: s if s == "All streets" else f"{s} ({streets[s]})")
-            if pick != "All streets":
-                hits = hits[hits["street"] == pick]
-        hits = hits.sort_values(["street", "sort_house", "unit"])
+    _phone_bridge(df)
+    if mode != "Area":
+        _island_map(df)
+        return
+    q = st.text_input("Area", key="sr_q", label_visibility="collapsed",
+                      placeholder="Street, neighborhood or ZIP — e.g. Hakeakea, Hawaii Kai, 96792")
+    if not q.strip():
+        st.caption(f"{len(df):,} homes on Oahu have a solar permit installed by "
+                   + " or ".join(b.title() for b in C.YOUR_BRANDS)
+                   + " (City permit records 2005 – Jun 2025). Search an area for a walking route and the "
+                   "🔋 Check of homes the permit search can't settle; 🗺 Map shows them all around you.")
+        return
+    hits = _search(df, q)
+    streets = hits["street"].value_counts()
+    if len(streets) > 1:
+        pick = st.selectbox("Street", ["All streets"] + list(streets.index), key="sr_street",
+                            format_func=lambda s: s if s == "All streets" else f"{s} ({streets[s]})")
+        if pick != "All streets":
+            hits = hits[hits["street"] == pick]
+    hits = hits.sort_values(["street", "sort_house", "unit"])
     if hits.empty:
-        st.warning("No " + "/".join(b.title() for b in C.YOUR_BRANDS) + " homes "
-                   + (f"within {rad or '½ mi'} of where you are. Pick a bigger radius, or type an address."
-                      if me else "found there."))
+        st.warning("No " + "/".join(b.title() for b in C.YOUR_BRANDS) + " homes found there.")
         return
 
     geo = hits.dropna(subset=["lat", "lon"])
     bounds = ([[geo.lat.min(), geo.lon.min()], [geo.lat.max(), geo.lon.max()]] if len(geo) else None)
-    order = st.segmented_control("Order", ["Nearest" if mode == "Radius" else "House #", "Walking route"],
-                                 key=f"sr_order_{mode}", **_default(f"sr_order_{mode}", "Nearest" if mode == "Radius" else "House #"),
-                                 label_visibility="collapsed")
+    order = st.segmented_control("Order", ["House #", "Walking route"], key="sr_order_Area",
+                                 **_default("sr_order_Area", "House #"), label_visibility="collapsed")
     if order == "Walking route" and len(hits):
         opts = list(hits["property_key"])
         labels = dict(zip(hits["property_key"], hits["display_address"]))
@@ -801,8 +588,9 @@ def brand_page():
 
     shown = hits.head(MAP_MAX)
     sig = hashlib.md5(("|".join(shown["property_key"]) + str(order)).encode()).hexdigest()[:12]
+    sync = _sync()
     F.render([_home_dict(r, "dist" in shown.columns) for r in shown.itertuples()], bounds,
-             route=order == "Walking route", sig=sig, sync=_sync(), me=me)
+             route=order == "Walking route", sig=sig, sync=sync, phone=True, phones=_phones_all(sync))
     st.caption("Tap a home to find its dot; tap a dot to find the home. Dots sit on the house (City building "
                "map); where it couldn't be pinned down the label says \"lot center\". "
                "🧭 Go uses the street address. Homes whose permit lists only a subcontractor instead of "
@@ -887,6 +675,34 @@ def _ago(iso: str) -> str:
     except ValueError:
         return "earlier"
     return "today" if d < 1 else "yesterday" if d < 2 else f"{d} days ago"
+
+
+_CODE = {s: i for i, s in enumerate(("nobat", "bat", "todo", "err", "nosolar"))}  # fieldmap's compact homes
+
+
+def _island_map(df: pd.DataFrame) -> None:
+    """🗺 Map: every home on one map that opens where you are. Drag it anywhere; the list under it shows the homes
+    on screen, and the color chips filter both."""
+    _restore(df)
+    _portal(df, df)
+    checked = st.session_state.get("sr_checked", {})
+    homes = []
+    for r in df.itertuples():
+        if pd.isna(r.lat):
+            continue
+        if r.property_key in checked:  # lot read on the City's site: owners and permits to show
+            homes.append(_home_dict(r, False))
+            continue
+        place = (r.area or r.town).title()
+        homes.append([r.property_key, r.display_address, round(float(r.lat), 5), round(float(r.lon), 5),
+                      _CODE[F.EMOJI_TO_STATUS.get(_status(r.property_key), "err")],
+                      _pitch(r, with_status=False) + (f" · {place}" if place else "")])
+    sync = _sync()
+    F.render(homes, None, route=False, sig="island", sync=sync, follow=True, phone=True,
+             phones=_phones_all(sync), height=1060)
+    st.caption("🟢 no battery · 🔴 battery · grey not settled · teal knocked · 🟠 not home · 🟤 not interested. "
+               "Tap a color to hide or show it. 📍 goes back to where you are; the search box finds an address. "
+               "Grey homes: 🏛 Look up, or search the area in Area for 🔋 Check.")
 
 
 def _home_dict(r, has_dist: bool) -> dict:

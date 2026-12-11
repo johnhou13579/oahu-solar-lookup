@@ -17,6 +17,7 @@ Runs the app online so you can close the laptop and use it from the phone's brow
    main file `app.py`. Under **Advanced settings** pick Python 3.12 and paste into Secrets:
 
        APP_PASSWORD = "your password here"
+       BATCHDATA_API_KEY = "your BatchData server-side token"   # optional: 📞 Find phone on Not home homes
 
 3. Deploy. Your link looks like `https://oahu-solar-lookup.streamlit.app`.
 4. On the iPhone: open the link in Safari, enter the password, then Share → **Add to Home Screen**.

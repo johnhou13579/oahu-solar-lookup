@@ -60,11 +60,12 @@ in the app's one-day memory cache, never in a database.
   are included, with a "show my location" button and directions. Each home has a pitch line
   ("Vivint 2013 · 22 panels · 13 yrs old · no battery on record"), a **Copy address** button for looking
   it up in Terros, and a **Walking route** order: pick the home you're at, and the rest are ordered by
-  the shortest straight-line walk, drawn on the map. **Radius** mode, the one the page opens in, starts on
-  **👆 Tap map**: a map of Oahu with every Sunrun/Vivint home already on it (🟢 no battery, 🔴 battery, grey not
-  settled; teal knocked, orange not home, brown not interested), so you can see where they are before searching; tap a spot to list the homes within ¼–2 miles of it,
-  nearest first. Or search around **📍 where you are** (the phone's location, with a blue "You" dot; 🔄 Update my
-  location after walking on), an address, or a whole street (type just the street name). **Area** searches a street, neighborhood or ZIP. Results show as a map with a scrolling list (stacked on a phone, list on the left on a
+  the shortest straight-line walk, drawn on the map. **🗺 Map**, the one the page opens in, is one map of Oahu with
+  every Sunrun/Vivint home already on it (🟢 no battery, 🔴 battery, grey not settled; teal knocked, orange not home,
+  brown not interested). It opens where you are (blue "You" dot that follows you; back where you left it if that was
+  in the last 20 minutes), you drag and zoom it anywhere, the color chips filter it, and the list under it shows the
+  homes on screen, nearest to the middle first (40 at most; zoom in to narrow it). 📍 goes back to you; the search box
+  finds an address. **Area** searches a street, neighborhood or ZIP. Results show as a map with a scrolling list (stacked on a phone, list on the left on a
   desktop): tap a home to find its dot, tap a dot to find the home. One color key (🟢 no battery — knock,
   🔴 has battery, grey not checked, dark grey couldn't read, 🟣 no solar found) colors the dots and the list, and tapping a color hides
   or shows it. **Check next 25 unchecked** keeps your zoom and scroll. Each no-battery home has **✓ Knocked** (teal),
@@ -74,7 +75,11 @@ in the app's one-day memory cache, never in a database.
   (`data/checks.db`, a separate file a permit rebuild never touches), so an area checked once shows its colors
   next time without asking the City again; **🔄 Re-check** reads the City's site afresh. With `SUPABASE_URL` and
   `SUPABASE_KEY` set (tables `saved_homes` and `dpp_lookups`, see `deploy/README.md`), Knocked marks and the
-  check results are shared between devices; without them each device keeps its own. Every home shows 📋 Copy, 🏛 City permits and
+  check results are shared between devices; without them each device keeps its own. Every home can have **💬 notes** (kept and shared the same way as Knocked marks). Homes marked
+  🚪 Not home get **📞 Find phone**: the owner's numbers from BatchData's skip trace (about 7¢ a home;
+  `BATCHDATA_API_KEY` in the environment, Streamlit secrets or `.env`). Only numbers that are connected and not on
+  the Do Not Call list are shown, none for a known phone-law litigator, and each home is looked up once ever (kept in
+  `saved_homes`, or `data/phones.json` without sync). Every home shows 📋 Copy, 🏛 City permits and
   🧭 Directions without opening it. Map dots mark the center of each lot (the City's address points
   are also lot centers), so Directions use the street address instead. Homes whose permit names a
   subcontractor instead of Sunrun/Vivint are not listed.

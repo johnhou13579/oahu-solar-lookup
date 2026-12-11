@@ -696,7 +696,7 @@ def _island_map(df: pd.DataFrame) -> None:
         place = (r.area or r.town).title()
         homes.append([r.property_key, r.display_address, round(float(r.lat), 5), round(float(r.lon), 5),
                       _CODE[F.EMOJI_TO_STATUS.get(_status(r.property_key), "err")],
-                      _pitch(r, with_status=False) + (f" · {place}" if place else "")])
+                      _pitch(r, with_status=False) + (f" · {place}" if place else ""), r.tmk or r.display_address])
     sync = _sync()
     F.render(homes, None, route=False, sig="island", sync=sync, follow=True, phone=True,
              phones=_phones_all(sync), height=1060)
@@ -727,6 +727,7 @@ def _home_dict(r, has_dist: bool) -> dict:
         **dict(zip(("owner", "owner_note"), Q.who(c, r.house, bool(r.shared_parcel)) if c and s != "🔋" else ("", ""))),
         "dist": f"{r.dist:.2f} mi" if has_dist and pd.notna(getattr(r, "dist", None)) else "",
         "go": _maps_link(r),
+        "np": r.tmk or r.display_address,  # 🆕 Permits: the lot on the City's new permit site
         "city": (F.city_button(url) if url else
                  f'<a href="/?a={urllib.parse.quote(r.display_address)}" target="_blank">🏛 Look up</a>'),
         "details": ("".join(f"<div>🔋 {html.escape(p['permit'])} · {html.escape(p['created'])} · "

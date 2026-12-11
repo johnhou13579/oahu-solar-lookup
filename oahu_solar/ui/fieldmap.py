@@ -44,7 +44,8 @@ def render(homes: list[dict], bounds, route: bool, sig: str, height: int = 760, 
     (sync) so phone and laptop share them, else in this browser's own storage; either way they survive restarts.
     me: (lat, lon) of the phone, drawn as a blue "You" dot.
     follow: the whole island on one map that opens where you are; the list shows the homes in view, nearest to the
-    middle first. Homes may then be compact [key, addr, lat, lon, status, meta] (the rest is filled in here).
+    middle first. Homes may then be compact [key, addr, lat, lon, status, meta, np] (the rest is filled in here).
+    np (optional): what to search the City's new permit site for (the lot's TMK), for the 🆕 Permits button.
     phone: 🚪 Not home homes get 📞 Find phone (sent to the page's phone bridge, see brand.py); phones: {key: result}.
     Every home can carry 💬 notes, kept like the door-knock marks."""
     data = json.dumps({"homes": homes, "bounds": bounds, "route": route, "sig": sig, "sync": sync,
@@ -178,7 +179,7 @@ async function boot() {{
   const C = ["nobat", "bat", "todo", "err", "nosolar"];
   let H = D.homes.map(x => Array.isArray(x) ? {{key: x[0], addr: x[1], lat: x[2], lon: x[3], status: C[x[4]], meta: x[5],
     dist: "", details: "", go: "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(x[1] + ", " + D.place),
-    city: `<a href="/?a=${{encodeURIComponent(x[1])}}" target="_blank">🏛 Look up</a>`}} : x), note = "";
+    city: `<a href="/?a=${{encodeURIComponent(x[1])}}" target="_blank">🏛 Look up</a>`, np: x[6]}} : x), note = "";
   H.forEach(h => {{ if (D.phones[h.key]) h.phones = D.phones[h.key]; }});
   if (D.knock) {{
     try {{
@@ -392,6 +393,8 @@ const itemHTML = (h, i, n) => `
       <div class="btns">
         <button data-copy="${{esc(h.addr)}}">📋 Copy</button>
         ${{h.city}}
+        ${{h.np ? `<a href="https://honolulu.my.site.com/s/global-search/${{encodeURIComponent(h.np)}}" target="_blank"`
+          + ` title="All permits on this lot in the City's new permit system">🆕 Permits</a>` : ""}}
         <a href="${{esc(h.go)}}" target="_blank">🧭 Go</a>
       </div>
       ${{D.knock && (h.status === "nobat" || VIS.has(h.status)) ? `<div class="btns2">`

@@ -30,6 +30,9 @@ AREAS = {"rowland": "Rowland Heights", "hacienda": "Hacienda Heights", "sanjose"
          "brea": "Brea", "fontana": "Fontana", "yorbalinda": "Yorba Linda", "ontario": "Ontario"}
 # Cities whose Accela permit site names the contractor: every permit pulled under Sunrun's license (CSLB 750184)
 ACA = {"brea": "BREA", "fontana": "FONTANA", "yorbalinda": "YORBALINDA", "ontario": "ONT"}
+SB_LOCATOR = ("https://maps.sbcounty.gov/arcgis/rest/services/Locator/SBCounty_Locator_v2/GeocodeServer/"
+              "findAddressCandidates")
+SB_COUNTY = {"fontana", "ontario"}   # San Bernardino County: its own geocoder knows new tract streets the Census misses
 ACA_NO_DESC = {"yorbalinda"}   # the city's site doesn't publish the job description: battery can't be told
 ACA_DIR = C.DATA_DIR / "sunrun"
 # A solar-home list (from Terros) joined to EPIC-LA permits. NOT Sunrun-only: it holds nearly every solar permit in
@@ -266,10 +269,24 @@ def build_aca(slug: str) -> dict:
         by[addr].append(r)
     geo_file = ACA_DIR / f"{slug}_geo.json"
     geo = json.loads(geo_file.read_text()) if geo_file.exists() else {}
-    if todo := {str(i): a for i, a in enumerate(by) if a not in geo}:
-        got = A.census(todo, city=area)
+    unit = re.compile(r"(\b(?:WAY|ST|AVE?|DR|LN|CT|PL|RD|CIR|BLVD|TER|TRL|LOOP|PKWY))\s+(?:#|UNIT|APT|STE)?\s*\d+[A-Z]?$")
+    if todo := {str(i): a for i, a in enumerate(by) if not geo.get(a)}:   # retry earlier misses too
+        got = A.census({k: unit.sub(r"\1", a) for k, a in todo.items()}, city=area)
         geo.update({todo[k]: list(v) for k, v in got.items()})
         geo.update({a: None for a in todo.values() if a not in geo})
+        geo_file.write_text(json.dumps(geo))
+    if slug in SB_COUNTY:
+        for a in [a for a in by if not geo.get(a)]:
+            street = unit.sub(r"\1", a)
+            q = urllib.parse.urlencode({"SingleLine": f"{street}, {area}, CA", "outSR": 4326,
+                                        "maxLocations": 1, "f": "json"})
+            try:
+                c = (json.loads(A._get(SB_LOCATOR + "?" + q, timeout=60)).get("candidates") or [None])[0]
+            except Exception:
+                c = None
+            if c and c.get("score", 0) >= 90:
+                geo[a] = [c["location"]["x"], c["location"]["y"]]
+            time.sleep(0.2)
         geo_file.write_text(json.dumps(geo))
     out = []
     for addr, v in by.items():

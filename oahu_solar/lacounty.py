@@ -32,7 +32,8 @@ AREAS = {"rowland": "Rowland Heights", "hacienda": "Hacienda Heights", "sanjose"
 ACA = {"brea": "BREA", "fontana": "FONTANA", "yorbalinda": "YORBALINDA", "ontario": "ONT"}
 ACA_NO_DESC = {"yorbalinda"}   # the city's site doesn't publish the job description: battery can't be told
 ACA_DIR = C.DATA_DIR / "sunrun"
-# Sunrun existing-customer addresses pulled from Terros (the user's sales app), joined to EPIC-LA permits
+# A solar-home list (from Terros) joined to EPIC-LA permits. NOT Sunrun-only: it holds nearly every solar permit in
+# each area, so the installer stays unknown
 TERROS = C.DATA_DIR / "lacounty" / "terros_sunrun.csv"
 WORK = C.DATA_DIR / "lacounty"
 SHIPPED = Path(__file__).resolve().parent.parent / "deploy" / "data"
@@ -175,8 +176,8 @@ def build(slug: str = "rowland") -> dict:
 
 
 def build_terros(slug: str, src: Path = TERROS) -> dict:
-    """Homes on the Terros Sunrun customer list for one area: installer Sunrun, battery from the list's storage
-    evidence (plus, where we have it, our own EPIC-LA battery check)."""
+    """Homes on the Terros solar list for one area (installer unknown), battery from the list's storage evidence (plus,
+    where we have it, our own EPIC-LA battery check)."""
     import csv
     area = AREAS[slug]
     rows_in = [r for r in csv.DictReader(open(src, encoding="utf-8-sig")) if r["community"] == area]
@@ -216,7 +217,7 @@ def build_terros(slug: str, src: Path = TERROS) -> dict:
             spot = "none"
         addr = re.sub(r"\s+", " ", r["street_address"]).strip().upper()
         permits = [{"date": x["first_solar_issue_date"], "permit": x["solar_permits"], "section": "Solar",
-                    "kind": "solar", "installer": "Sunrun",
+                    "kind": "solar", "installer": "",
                     "desc": f"Solar permit {x['solar_permit_status'].lower()}"
                             + (f", finaled {x['latest_finaled_solar_completion']}" if x["latest_finaled_solar_completion"] else "")}
                    for x in v]
@@ -224,7 +225,7 @@ def build_terros(slug: str, src: Path = TERROS) -> dict:
                      "kind": "battery", "installer": "", "desc": x["storage_evidence"]} for x in bat_rows]
         bdate = min((x["storage_permit_issue_date"] for x in bat_rows), default="") or ("on record" if bat else "")
         out.append((key, key if key.isdigit() else "", addr, A._street(addr), lat, lon, spot,
-                    min(x["first_solar_issue_date"] for x in v)[:4], "Sunrun", "Sunrun", int(bat), bdate, None,
+                    min(x["first_solar_issue_date"] for x in v)[:4], "", "", int(bat), bdate, None,
                     "new system", json.dumps(sorted(permits, key=lambda p: p["date"])), "", ""))
     dates = [x["first_solar_issue_date"] for x in rows_in if x["first_solar_issue_date"]]
     db = db_file(slug)
@@ -234,7 +235,7 @@ def build_terros(slug: str, src: Path = TERROS) -> dict:
     con.executescript(A.SCHEMA)
     con.executemany("INSERT INTO homes VALUES (" + ",".join("?" * 17) + ")", out)
     con.executemany("INSERT INTO meta VALUES (?,?)", [("first", min(dates)), ("last", max(dates)), ("area", area),
-                                                        ("source", "terros"), ("built", time.strftime("%Y-%m-%d"))])
+                                                        ("source", "list"), ("built", time.strftime("%Y-%m-%d"))])
     con.commit()
     con.close()
     tmp.replace(db)
@@ -321,7 +322,7 @@ if __name__ == "__main__":
         for s in args[1:] or list(ACA):
             print(build_aca(s))
     elif args[:1] == ["terros"]:            # python -m oahu_solar.lacounty terros [slug ...]
-        for s in args[1:] or [a for a in AREAS if a not in ACA]:
+        for s in args[1:] or [a for a in AREAS if a not in ACA and a != "rowland"]:
             print(build_terros(s))
     else:
         for s in args or [a for a in AREAS if a not in ACA]:

@@ -156,7 +156,7 @@ def county_area_page(slug: str, title: bool = True):
         st.info(f"The {area} data hasn't been built yet. On the Mac: `python -m oahu_solar.lacounty {slug}`")
         return
     df, meta = _homes(str(path), path.stat().st_mtime)
-    terros = meta.get("source") in ("terros", "aca")
+    terros = meta.get("source") == "aca"        # installer known (Sunrun) only for the city permit sites
     aca = meta.get("source") == "aca"
     unknown = meta.get("battery_known") == "0"
     show = st.segmented_control("Show", (["All solar"] if unknown else ["No battery", "All solar"]) + ["📅 Visits"],
@@ -207,11 +207,11 @@ def county_area_page(slug: str, title: bool = True):
                    "Battery = a Sunrun permit mentioning a battery / ESS. A battery put in later by another company "
                    "wouldn't show here. Pins are placed by street address (approximate).")
         return
-    if terros:
-        st.caption(f"Sunrun existing customers from your Terros territory list, joined to LA County permit records "
-                   f"(EPIC-LA), solar permits {meta.get('first', '')} to {meta.get('last', '')}. Battery = a battery "
-                   "or storage permit (issued or finaled) mentioned for the home. “No battery permit on record” is "
-                   "not proof there's no battery. A pin at “lot center” is the list's own map point.")
+    if meta.get("source") == "list":
+        st.caption(f"Solar homes from a Terros territory list, joined to LA County permit records (EPIC-LA), solar "
+                   f"permits {meta.get('first', '')} to {meta.get('last', '')}. The county data doesn't name the "
+                   "installer, so Sunrun homes can't be picked out here. “No battery permit on record” is not proof "
+                   "there's no battery. A pin at “lot center” is the list's own map point.")
         return
     st.caption(f"From LA County Public Works' permit records (EPIC-LA), {meta.get('first', '')} to "
                f"{meta.get('last', '')}. Solar put in before 2018 only shows if a later permit (a re-roof, a "
@@ -220,7 +220,7 @@ def county_area_page(slug: str, title: bool = True):
 
 
 def rowland_page():
-    st.markdown("### 🏘 SoCal Sunrun Homes")
+    st.markdown("### 🏘 SoCal Solar Homes")
     slugs = [s for s in LA.AREAS if LA.db_path(s)]
     if not slugs:
         st.info("No area data yet. On the Mac: `python -m oahu_solar.lacounty terros` / `... aca`")

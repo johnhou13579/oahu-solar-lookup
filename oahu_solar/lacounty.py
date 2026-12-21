@@ -33,7 +33,7 @@ ACA = {"brea": "BREA", "fontana": "FONTANA", "yorbalinda": "YORBALINDA", "ontari
 SB_LOCATOR = ("https://maps.sbcounty.gov/arcgis/rest/services/Locator/SBCounty_Locator_v2/GeocodeServer/"
               "findAddressCandidates")
 SB_COUNTY = {"fontana", "ontario"}   # San Bernardino County: its own geocoder knows new tract streets the Census misses
-ACA_NO_DESC = {"yorbalinda"}   # the city's site doesn't publish the job description: battery can't be told
+ACA_NO_DESC: set[str] = set()  # cities whose site shows no job description at all (battery can't be told)
 ACA_DIR = C.DATA_DIR / "sunrun"
 # A solar-home list (from Terros) joined to EPIC-LA permits. NOT Sunrun-only: it holds nearly every solar permit in
 # each area, so the installer stays unknown
@@ -259,7 +259,9 @@ def build_aca(slug: str) -> dict:
     for r in json.loads((ACA_DIR / f"{slug}.json").read_text()):   # column names differ between cities
         r = {**r, "Date": r.get("Date") or r.get("Date Opened", ""),
              "Record Type": r.get("Record Type") or r.get("Type", ""),
-             "Status": next((v for k, v in r.items() if "Status" in k), ""), "Description": r.get("Description", "")}
+             "Status": next((v for k, v in r.items() if "Status" in k), ""),
+             # Yorba Linda shows no description, but its project names say "PV SYSTEM < 10 KW & ESS"
+             "Description": r.get("Description") or r.get("Project Name", "")}
         if r.get("Address") and r["Date"] and not ACA_DEAD.search(r["Status"]):
             recs.append(r)
     by = defaultdict(list)
@@ -305,11 +307,14 @@ def build_aca(slug: str) -> dict:
             continue                                        # apartments / commercial: not a door to knock
         g = geo.get(addr)
         lon, lat = g if g else (None, None)
+        # no battery mentioned, and every permit is silent (blank description): battery unknown, not "none"
+        silent = not bats and all(not p["desc"].strip() for p in ps)
         kws = [float(m.group(1)) for p in new for m in [A.KW.search(p["desc"])] if m and float(m.group(1)) < 100]
         out.append((f"{slug}:{addr}", "", addr, A._street(addr), lat, lon, "street" if g else "none",
                     (new[0]["date"][:4] if new else ""), "Sunrun", "Sunrun", int(bool(bats)),
                     (bats[0]["date"] if bats else ""), (kws[-1] if kws else None),
-                    "new system" if new else "seen on another permit", json.dumps(ps), "", ""))
+                    "battery unknown" if silent else "new system" if new else "seen on another permit",
+                    json.dumps(ps), "", ""))
     dates = [p for o in out for p in [json.loads(o[14])[0]["date"]]]
     db = db_file(slug)
     tmp = db.with_suffix(".building")

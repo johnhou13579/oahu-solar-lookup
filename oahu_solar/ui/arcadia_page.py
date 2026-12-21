@@ -191,8 +191,8 @@ def county_area_page(slug: str, title: bool = True):
     sig = hashlib.md5((f"la-{slug}|" + "|".join(shown["key"])).encode()).hexdigest()[:12]
     place = f"{area}, CA"
     homes = [_home(r, place, _aca_link if aca else _epicla, installers=terros) for r in shown.itertuples()]
-    if unknown:
-        for h in homes:
+    for h, r in zip(homes, shown.itertuples()):
+        if unknown or r.solar_source == "battery unknown":
             h["verdict"] = "Battery: not listed on the city's permit site"
     F.render(homes, bounds, route=False, sig=sig,
              place=place, sync=_sync())
@@ -205,7 +205,7 @@ def county_area_page(slug: str, title: bool = True):
         st.caption(f"Every permit pulled under Sunrun's license (CSLB 750184) on the City of {area}'s permit site, "
                    f"{meta.get('first', '')} to {meta.get('last', '')}; apartments and commercial jobs left out. "
                    "Battery = a Sunrun permit mentioning a battery / ESS. A battery put in later by another company "
-                   "wouldn't show here. Pins are placed by street address (approximate).")
+                   "wouldn't show here. Homes whose permits carry no description say “Battery: not listed”. Pins are placed by street address (approximate).")
         return
     if meta.get("source") == "list":
         st.caption(f"Solar homes from a Terros territory list, joined to LA County permit records (EPIC-LA), solar "

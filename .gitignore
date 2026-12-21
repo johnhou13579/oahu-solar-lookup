@@ -22,3 +22,4 @@ data/portal_battery.json
 # API keys
 .env
 data/phones.json
+data/lacounty/

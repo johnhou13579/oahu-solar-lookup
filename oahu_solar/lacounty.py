@@ -27,7 +27,10 @@ EPIC = ("https://services.arcgis.com/RmCCgQtiZLDCtblq/arcgis/rest/services/EPIC-
 # slug: the name EPIC-LA's addresses use ("19369 Springport Drive, Rowland Heights CA 91748")
 AREAS = {"rowland": "Rowland Heights", "hacienda": "Hacienda Heights", "sanjose": "San Jose Hills",
          "valinda": "Valinda", "westpuente": "West Puente Valley", "lahabra": "La Habra Heights",
-         "brea": "Brea", "fontana": "Fontana", "yorbalinda": "Yorba Linda", "ontario": "Ontario"}
+         "brea": "Brea", "fontana": "Fontana", "yorbalinda": "Yorba Linda", "ontario": "Ontario",
+         "diamondbar": "Diamond Bar"}
+# Cities on a CityView portal: permits read property by property (no contractor shown). saved as data/cityview/<slug>.jsonl
+CITYVIEW = {"diamondbar": "https://cvweb.diamondbarca.gov"}
 # Cities whose Accela permit site names the contractor: every permit pulled under Sunrun's license (CSLB 750184)
 ACA = {"brea": "BREA", "fontana": "FONTANA", "yorbalinda": "YORBALINDA", "ontario": "ONT"}
 SB_LOCATOR = ("https://maps.sbcounty.gov/arcgis/rest/services/Locator/SBCounty_Locator_v2/GeocodeServer/"
@@ -333,6 +336,75 @@ def build_aca(slug: str) -> dict:
             "no_location": sum(o[6] == "none" for o in out)}
 
 
+CV_DEAD = re.compile(r"Expired|Void|Withdrawn|Cancel|Denied|Revoked", re.I)
+
+
+def build_cityview(slug: str) -> dict:
+    """Solar homes from a CityView portal scrape (one JSON line per parcel: apn, address, permits with reference,
+    workclass, status, date, desc). Installer unknown. Placed on the house via LA County's parcel + building maps."""
+    area = AREAS[slug]
+    by = {}
+    for line in (C.DATA_DIR / "cityview" / f"{slug}.jsonl").read_text().splitlines():
+        rec = json.loads(line)
+        ps = []
+        for p in rec["permits"]:
+            if CV_DEAD.search(p.get("status", "")):
+                continue
+            k = kind({"WORKCLASS_NAME": "Complex" if p.get("workclass") != "Re-Roof" else "",
+                      "DESCRIPTION": p.get("desc", "")})
+            if k:
+                d = p.get("date", "")
+                ps.append({"date": f"{d[6:]}-{d[:2]}-{d[3:5]}" if len(d) == 10 else d, "permit": p["reference"],
+                           "section": p.get("workclass", ""), "kind": k, "installer": "",
+                           "desc": re.sub(r"\s+", " ", p.get("desc", ""))[:300]})
+        if any(p["kind"] != "battery" for p in ps):
+            by[rec["apn"]] = (rec["address"], sorted(ps, key=lambda p: p["date"]))
+    work = WORK / slug
+    work.mkdir(parents=True, exist_ok=True)
+    lots_file, bl_file = work / "parcels.json", work / "buildings.json"
+    lots = json.loads(lots_file.read_text()) if lots_file.exists() else {}
+    if missing := [a for a in by if a not in lots]:
+        lots.update(A.parcels(missing))
+        lots_file.write_text(json.dumps(lots))
+    houses = json.loads(bl_file.read_text()) if bl_file.exists() else {}
+    if todo := {a: lots[a] for a in by if a in lots and a not in houses}:
+        houses.update({a: list(v) for a, v in A.buildings(todo).items()})
+        bl_file.write_text(json.dumps(houses))
+    rows = []
+    for apn, (address, v) in by.items():
+        new = [p for p in v if p["kind"] in ("solar", "solar+battery")]
+        bat = [p for p in v if "battery" in p["kind"]]
+        lot = lots.get(apn)
+        if apn in houses:
+            (lon, lat), spot = houses[apn], "house"
+        elif lot:
+            (lon, lat), spot = A._centroid(lot["ring"]), "lot"
+        else:
+            lat = lon = None
+            spot = "none"
+        addr = re.sub(rf"\s+{re.escape(area)}\s+CA\s+\d{{5}}.*$", "", address, flags=re.I).strip().upper()
+        kws = [float(m.group(1)) for p in new for m in [A.KW.search(p["desc"])] if m and float(m.group(1)) < 100]
+        rows.append((apn, apn, addr, A._street(addr), lat, lon, spot, (new[0]["date"][:4] if new else ""), "", "",
+                     int(bool(bat)), (bat[0]["date"] if bat else ""), (kws[-1] if kws else None),
+                     "new system" if new else "seen on another permit", json.dumps(v), "", ""))
+    dates = [p["date"] for _, v in by.values() for p in v if p["date"]]
+    db = db_file(slug)
+    tmp = db.with_suffix(".building")
+    tmp.unlink(missing_ok=True)
+    con = sqlite3.connect(tmp)
+    con.executescript(A.SCHEMA)
+    con.executemany("INSERT INTO homes VALUES (" + ",".join("?" * 17) + ")", rows)
+    n = len((C.DATA_DIR / "cityview" / f"{slug}.jsonl").read_text().splitlines())
+    con.executemany("INSERT INTO meta VALUES (?,?)", [("first", min(dates)), ("last", max(dates)), ("area", area),
+                                                        ("source", "cityview"), ("checked", str(n)),
+                                                        ("built", time.strftime("%Y-%m-%d"))])
+    con.commit()
+    con.close()
+    tmp.replace(db)
+    return {"area": area, "checked": n, "homes": len(rows), "battery": sum(r[10] for r in rows),
+            "on_house": sum(r[6] == "house" for r in rows), "no_location": sum(r[6] == "none" for r in rows)}
+
+
 def db_path(slug: str) -> Path | None:
     local, shipped = db_file(slug), SHIPPED / f"lacounty_{slug}.sqlite"
     return local if local.exists() else (shipped if shipped.exists() else None)
@@ -340,12 +412,15 @@ def db_path(slug: str) -> Path | None:
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if args[:1] == ["aca"]:               # python -m oahu_solar.lacounty aca [slug ...]
+    if args[:1] == ["cityview"]:          # python -m oahu_solar.lacounty cityview [slug ...]
+        for s in args[1:] or list(CITYVIEW):
+            print(build_cityview(s))
+    elif args[:1] == ["aca"]:               # python -m oahu_solar.lacounty aca [slug ...]
         for s in args[1:] or list(ACA):
             print(build_aca(s))
     elif args[:1] == ["terros"]:            # python -m oahu_solar.lacounty terros [slug ...]
-        for s in args[1:] or [a for a in AREAS if a not in ACA and a != "rowland"]:
+        for s in args[1:] or [a for a in AREAS if a not in ACA and a not in CITYVIEW and a != "rowland"]:
             print(build_terros(s))
     else:
-        for s in args or [a for a in AREAS if a not in ACA]:
+        for s in args or [a for a in AREAS if a not in ACA and a not in CITYVIEW]:
             print(build(s))

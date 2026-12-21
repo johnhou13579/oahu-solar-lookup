@@ -147,6 +147,13 @@ def _aca_link(r) -> str:
     return f'<a href="{html.escape(url)}" target="_blank">🏛 City</a>' if agency else ""
 
 
+def _cityview_link(r) -> str:
+    """🏛 City: the home's page on the city's CityView portal (its permits are listed there)."""
+    base = LA.CITYVIEW.get(r.key.split(":")[0]) or next(iter(LA.CITYVIEW.values()))
+    url = f"{base}/Property/PropertyReview?searchKey=code&searchValue=PRO{r.apn}"
+    return f'<a href="{html.escape(url)}" target="_blank">🏛 City</a>'
+
+
 def county_area_page(slug: str, title: bool = True):
     area = LA.AREAS[slug]
     if title:
@@ -190,7 +197,9 @@ def county_area_page(slug: str, title: bool = True):
     bounds = ([[geo.lat.min(), geo.lon.min()], [geo.lat.max(), geo.lon.max()]] if len(geo) else None)
     sig = hashlib.md5((f"la-{slug}|" + "|".join(shown["key"])).encode()).hexdigest()[:12]
     place = f"{area}, CA"
-    homes = [_home(r, place, _aca_link if aca else _epicla, installers=terros) for r in shown.itertuples()]
+    cv = meta.get("source") == "cityview"
+    link = _aca_link if aca else _cityview_link if cv else _epicla
+    homes = [_home(r, place, link, installers=terros) for r in shown.itertuples()]
     for h, r in zip(homes, shown.itertuples()):
         if unknown or r.solar_source == "battery unknown":
             h["verdict"] = "Battery: not listed on the city's permit site"
@@ -206,6 +215,13 @@ def county_area_page(slug: str, title: bool = True):
                    f"{meta.get('first', '')} to {meta.get('last', '')}; apartments and commercial jobs left out. "
                    "Battery = a Sunrun permit mentioning a battery / ESS. A battery put in later by another company "
                    "wouldn't show here. Homes whose permits carry no description say “Battery: not listed”. Pins are placed by street address (approximate).")
+        return
+    if cv:
+        st.caption(f"From the City of {area}'s permit portal (CityView), permits {meta.get('first', '')} to "
+                   f"{meta.get('last', '')}; {int(meta.get('checked', 0)):,} homes checked so far (the city's site "
+                   "lists permits one property at a time, so this fills in over time). The city doesn't show the "
+                   "installer, so Sunrun homes can't be picked out. “No battery permit on record” is not proof "
+                   "there's no battery.")
         return
     if meta.get("source") == "list":
         st.caption(f"Solar homes from a Terros territory list, joined to LA County permit records (EPIC-LA), solar "

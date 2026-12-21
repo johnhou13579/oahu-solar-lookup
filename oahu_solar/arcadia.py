@@ -326,7 +326,7 @@ def buildings(lots: dict[str, dict]) -> dict[str, tuple[float, float]]:
 CENSUS = "https://geocoding.geo.census.gov/geocoder/locations/addressbatch"
 
 
-def census(addresses: dict[str, str]) -> dict[str, tuple[float, float]]:
+def census(addresses: dict[str, str], city: str = "Arcadia") -> dict[str, tuple[float, float]]:
     """{id: (lon, lat)} from the US Census batch geocoder (made for bulk use) for homes the parcel map couldn't
     place. These sit on the street at about the right house number: shown as approximate."""
     if not addresses:
@@ -337,7 +337,7 @@ def census(addresses: dict[str, str]) -> dict[str, tuple[float, float]]:
     buf = io.StringIO()
     w = csv.writer(buf)
     for k, a in addresses.items():
-        w.writerow([k, re.sub(r"\s+[A-Z]$", "", a), "Arcadia", "CA", ""])  # drop a trailing unit letter
+        w.writerow([k, re.sub(r"\s+[A-Z]$", "", a), city, "CA", ""])  # drop a trailing unit letter
     b = uuid.uuid4().hex
     body = (f"--{b}\r\nContent-Disposition: form-data; name=\"benchmark\"\r\n\r\nPublic_AR_Current\r\n"
             f"--{b}\r\nContent-Disposition: form-data; name=\"addressFile\"; filename=\"a.csv\"\r\n"

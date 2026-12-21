@@ -26,7 +26,12 @@ EPIC = ("https://services.arcgis.com/RmCCgQtiZLDCtblq/arcgis/rest/services/EPIC-
         "FeatureServer/0/query")
 # slug: the name EPIC-LA's addresses use ("19369 Springport Drive, Rowland Heights CA 91748")
 AREAS = {"rowland": "Rowland Heights", "hacienda": "Hacienda Heights", "sanjose": "San Jose Hills",
-         "valinda": "Valinda", "westpuente": "West Puente Valley", "lahabra": "La Habra Heights"}
+         "valinda": "Valinda", "westpuente": "West Puente Valley", "lahabra": "La Habra Heights",
+         "brea": "Brea", "fontana": "Fontana", "yorbalinda": "Yorba Linda", "ontario": "Ontario"}
+# Cities whose Accela permit site names the contractor: every permit pulled under Sunrun's license (CSLB 750184)
+ACA = {"brea": "BREA", "fontana": "FONTANA", "yorbalinda": "YORBALINDA", "ontario": "ONT"}
+ACA_NO_DESC = {"yorbalinda"}   # the city's site doesn't publish the job description: battery can't be told
+ACA_DIR = C.DATA_DIR / "sunrun"
 # Sunrun existing-customer addresses pulled from Terros (the user's sales app), joined to EPIC-LA permits
 TERROS = C.DATA_DIR / "lacounty" / "terros_sunrun.csv"
 WORK = C.DATA_DIR / "lacounty"
@@ -237,6 +242,74 @@ def build_terros(slug: str, src: Path = TERROS) -> dict:
             "on_house": sum(o[6] == "house" for o in out), "no_location": sum(o[6] == "none" for o in out)}
 
 
+ACA_DEAD = re.compile(r"Void|Withdrawn|Denied|Expired|Cancel", re.I)
+ACA_BIG = re.compile(r"APARTMENT|COMMERCIAL|CARPORT|\bBUILDINGS?\s*(\d|TOTAL)|UNIT\s*#|\bHOA\b|CHURCH|SCHOOL", re.I)
+ACA_SOLAR = re.compile(r"SOLAR|PHOTO\s?VOLTAIC|\bPV\b|\bMODULES?\b", re.I)
+
+
+def build_aca(slug: str) -> dict:
+    """One home per address from the Sunrun permits on a city's Accela site (aca-prod.accela.com/<AGENCY>), saved as
+    data/sunrun/<slug>.json by the scraper. Pins from the Census geocoder (on the street, about the right house)."""
+    area, agency = AREAS[slug], ACA[slug]
+    recs = []
+    for r in json.loads((ACA_DIR / f"{slug}.json").read_text()):   # column names differ between cities
+        r = {**r, "Date": r.get("Date") or r.get("Date Opened", ""),
+             "Record Type": r.get("Record Type") or r.get("Type", ""),
+             "Status": next((v for k, v in r.items() if "Status" in k), ""), "Description": r.get("Description", "")}
+        if r.get("Address") and r["Date"] and not ACA_DEAD.search(r["Status"]):
+            recs.append(r)
+    by = defaultdict(list)
+    for r in recs:
+        addr = re.sub(rf"\s+{re.escape(area)}\s+CA\s+\d{{5}}.*$", "", r["Address"].split(",")[0], flags=re.I)
+        addr = re.sub(r"\s+", " ", addr).strip().upper()
+        by[addr].append(r)
+    geo_file = ACA_DIR / f"{slug}_geo.json"
+    geo = json.loads(geo_file.read_text()) if geo_file.exists() else {}
+    if todo := {str(i): a for i, a in enumerate(by) if a not in geo}:
+        got = A.census(todo, city=area)
+        geo.update({todo[k]: list(v) for k, v in got.items()})
+        geo.update({a: None for a in todo.values() if a not in geo})
+        geo_file.write_text(json.dumps(geo))
+    out = []
+    for addr, v in by.items():
+        ps = []
+        for r in sorted(v, key=lambda r: datetime.strptime(r["Date"], "%m/%d/%Y")):
+            d = r.get("Description", "")
+            bat = bool(BAT.search(d) and not NO_BAT.search(d))
+            sol = bool(ACA_SOLAR.search(r.get("Record Type", "") + " " + d)) and not EXISTING.search(d)
+            k = "solar+battery" if sol and bat else "solar" if sol else "battery" if bat else "solar_seen"
+            ps.append({"date": datetime.strptime(r["Date"], "%m/%d/%Y").strftime("%Y-%m-%d"),
+                       "permit": r["Record Number"], "section": r.get("Record Type", ""), "kind": k,
+                       "installer": "Sunrun", "desc": re.sub(r"\s+", " ", d)[:300], "link": r.get("_link", "")})
+        new = [p for p in ps if p["kind"] in ("solar", "solar+battery")]
+        bats = [p for p in ps if "battery" in p["kind"]]
+        if any(ACA_BIG.search(p["desc"]) or any(float(m) > 30 for m in A.KW.findall(p["desc"])) for p in ps):
+            continue                                        # apartments / commercial: not a door to knock
+        g = geo.get(addr)
+        lon, lat = g if g else (None, None)
+        kws = [float(m.group(1)) for p in new for m in [A.KW.search(p["desc"])] if m and float(m.group(1)) < 100]
+        out.append((f"{slug}:{addr}", "", addr, A._street(addr), lat, lon, "street" if g else "none",
+                    (new[0]["date"][:4] if new else ""), "Sunrun", "Sunrun", int(bool(bats)),
+                    (bats[0]["date"] if bats else ""), (kws[-1] if kws else None),
+                    "new system" if new else "seen on another permit", json.dumps(ps), "", ""))
+    dates = [p for o in out for p in [json.loads(o[14])[0]["date"]]]
+    db = db_file(slug)
+    tmp = db.with_suffix(".building")
+    tmp.unlink(missing_ok=True)
+    con = sqlite3.connect(tmp)
+    con.executescript(A.SCHEMA)
+    con.executemany("INSERT INTO homes VALUES (" + ",".join("?" * 17) + ")", out)
+    con.executemany("INSERT INTO meta VALUES (?,?)", [("first", min(dates)), ("last", max(dates)), ("area", area),
+                                                        ("source", "aca"), ("agency", agency),
+                                                        ("battery_known", "0" if slug in ACA_NO_DESC else "1"),
+                                                        ("built", time.strftime("%Y-%m-%d"))])
+    con.commit()
+    con.close()
+    tmp.replace(db)
+    return {"area": area, "permits": len(recs), "homes": len(out), "battery": sum(o[10] for o in out),
+            "no_location": sum(o[6] == "none" for o in out)}
+
+
 def db_path(slug: str) -> Path | None:
     local, shipped = db_file(slug), SHIPPED / f"lacounty_{slug}.sqlite"
     return local if local.exists() else (shipped if shipped.exists() else None)
@@ -244,9 +317,12 @@ def db_path(slug: str) -> Path | None:
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if args[:1] == ["terros"]:            # python -m oahu_solar.lacounty terros [slug ...]
-        for s in args[1:] or list(AREAS):
+    if args[:1] == ["aca"]:               # python -m oahu_solar.lacounty aca [slug ...]
+        for s in args[1:] or list(ACA):
+            print(build_aca(s))
+    elif args[:1] == ["terros"]:            # python -m oahu_solar.lacounty terros [slug ...]
+        for s in args[1:] or [a for a in AREAS if a not in ACA]:
             print(build_terros(s))
     else:
-        for s in args or list(AREAS):
+        for s in args or [a for a in AREAS if a not in ACA]:
             print(build(s))

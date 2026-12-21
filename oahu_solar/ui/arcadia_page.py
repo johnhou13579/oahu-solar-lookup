@@ -112,7 +112,7 @@ def arcadia_page():
     if show != "All solar":
         hits = hits[hits["has_battery"] == 0]
     hits = hits.sort_values(["street", "sort_house"])
-    st.caption(f"{total:,} {'Sunrun' if terros else 'solar'} homes · {total - n_bat:,} with no battery permit on record · {n_bat:,} with one"
+    st.caption(f"{total:,} solar homes · {total - n_bat:,} with no battery permit on record · {n_bat:,} with one"
                + (f" · showing the first {MAP_MAX:,}" if len(hits) > MAP_MAX else ""))
     if hits.empty:
         st.warning("No homes match. Check the spelling, or choose “All installers”.")
@@ -139,6 +139,14 @@ def _epicla(r) -> str:
     return f'<a href="{html.escape(EPICLA + urllib.parse.quote(r.apn))}" target="_blank">🏛 County</a>'
 
 
+def _aca_link(r) -> str:
+    """🏛 City: the city's Accela permit search (deep links to a permit are blocked by the site's firewall);
+    the permit numbers are in the home's details."""
+    agency = LA.ACA.get(r.key.split(":")[0], "")
+    url = f"https://aca-prod.accela.com/{agency}/Cap/CapHome.aspx?module=Building&TabName=Building"
+    return f'<a href="{html.escape(url)}" target="_blank">🏛 City</a>' if agency else ""
+
+
 def county_area_page(slug: str, title: bool = True):
     area = LA.AREAS[slug]
     if title:
@@ -148,14 +156,17 @@ def county_area_page(slug: str, title: bool = True):
         st.info(f"The {area} data hasn't been built yet. On the Mac: `python -m oahu_solar.lacounty {slug}`")
         return
     df, meta = _homes(str(path), path.stat().st_mtime)
-    terros = meta.get("source") == "terros"
-    show = st.segmented_control("Show", ["No battery", "All solar", "📅 Visits"], key=f"la_{slug}_show",
-                                default="No battery", label_visibility="collapsed")
+    terros = meta.get("source") in ("terros", "aca")
+    aca = meta.get("source") == "aca"
+    unknown = meta.get("battery_known") == "0"
+    show = st.segmented_control("Show", (["All solar"] if unknown else ["No battery", "All solar"]) + ["📅 Visits"],
+                                key=f"la_{slug}_show", default="All solar" if unknown else "No battery",
+                                label_visibility="collapsed")
     if show == "📅 Visits":
         _visits_view(arcadia=True)
         return
     q = st.text_input("Search", key=f"la_{slug}_q", label_visibility="collapsed",
-                      placeholder=f"Street or address — e.g. Brittany Pl, 18090 Galatina (blank = all of {area})")
+                      placeholder=f"Street or address (blank = all of {area})")
     hits = df
     if q.strip():
         n = re.sub(r"[^A-Z0-9 ]", "", q.upper()).strip()
@@ -165,8 +176,12 @@ def county_area_page(slug: str, title: bool = True):
     if show != "All solar":
         hits = hits[hits["has_battery"] == 0]
     hits = hits.sort_values(["street", "sort_house"])
-    st.caption(f"{total:,} {'Sunrun' if terros else 'solar'} homes · {total - n_bat:,} with no battery permit on record · {n_bat:,} with one"
-               + (f" · showing the first {MAP_MAX:,}" if len(hits) > MAP_MAX else ""))
+    if unknown:
+        st.caption(f"{total:,} Sunrun homes · battery not shown on the city's permit site"
+                   + (f" · showing the first {MAP_MAX:,}" if len(hits) > MAP_MAX else ""))
+    else:
+        st.caption(f"{total:,} {'Sunrun' if terros else 'solar'} homes · {total - n_bat:,} with no battery permit "
+                   f"on record · {n_bat:,} with one" + (f" · showing the first {MAP_MAX:,}" if len(hits) > MAP_MAX else ""))
     if hits.empty:
         st.warning("No homes match. Check the spelling.")
         return
@@ -175,8 +190,23 @@ def county_area_page(slug: str, title: bool = True):
     bounds = ([[geo.lat.min(), geo.lon.min()], [geo.lat.max(), geo.lon.max()]] if len(geo) else None)
     sig = hashlib.md5((f"la-{slug}|" + "|".join(shown["key"])).encode()).hexdigest()[:12]
     place = f"{area}, CA"
-    F.render([_home(r, place, _epicla, installers=terros) for r in shown.itertuples()], bounds, route=False, sig=sig,
+    homes = [_home(r, place, _aca_link if aca else _epicla, installers=terros) for r in shown.itertuples()]
+    if unknown:
+        for h in homes:
+            h["verdict"] = "Battery: not listed on the city's permit site"
+    F.render(homes, bounds, route=False, sig=sig,
              place=place, sync=_sync())
+    if aca and unknown:
+        st.caption(f"Every permit pulled under Sunrun's license (CSLB 750184) on the City of {area}'s permit site, "
+                   f"{meta.get('first', '')} to {meta.get('last', '')}. The city's site doesn't show the job "
+                   "description, so whether a home has a battery can't be told here. Pins are approximate.")
+        return
+    if aca:
+        st.caption(f"Every permit pulled under Sunrun's license (CSLB 750184) on the City of {area}'s permit site, "
+                   f"{meta.get('first', '')} to {meta.get('last', '')}; apartments and commercial jobs left out. "
+                   "Battery = a Sunrun permit mentioning a battery / ESS. A battery put in later by another company "
+                   "wouldn't show here. Pins are placed by street address (approximate).")
+        return
     if terros:
         st.caption(f"Sunrun existing customers from your Terros territory list, joined to LA County permit records "
                    f"(EPIC-LA), solar permits {meta.get('first', '')} to {meta.get('last', '')}. Battery = a battery "
@@ -190,10 +220,10 @@ def county_area_page(slug: str, title: bool = True):
 
 
 def rowland_page():
-    st.markdown("### 🏘 LA County East — Sunrun Homes")
+    st.markdown("### 🏘 SoCal Sunrun Homes")
     slugs = [s for s in LA.AREAS if LA.db_path(s)]
     if not slugs:
-        st.info("No area data yet. On the Mac: `python -m oahu_solar.lacounty terros`")
+        st.info("No area data yet. On the Mac: `python -m oahu_solar.lacounty terros` / `... aca`")
         return
     slug = st.selectbox("Area", slugs, key="la_area", label_visibility="collapsed",
                         format_func=lambda s: LA.AREAS[s])

@@ -156,13 +156,13 @@ def _cityview_link(r) -> str:
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def _live_county_lookup(address: str, area: str = "rowland", source_version: int = 4):
+def _live_county_lookup(address: str, area: str = "rowland", source_version: int = 5):
     return CL.lookup(address, area)
 
 
 def _address_lookup(area: str = "rowland"):
     city, zipcode = CL.LOOKUP_AREAS[area]
-    result_key = f"{area}_lookup_result_v4"
+    result_key = f"{area}_lookup_result_v5"
     st.markdown(f"#### Look up a {city} address")
     if area == "walnut":
         st.info("Walnut coverage: this lookup checks LA County records, including Walnut mailing addresses. City-issued Walnut permits may be missing; an empty result does not establish that there is no solar or battery.")
@@ -183,7 +183,9 @@ def _address_lookup(area: str = "rowland"):
     result = st.session_state.get(result_key)
     if not result:
         return
-    st.write(f"**{result['address']}** · {city}")
+    st.write(f"**{result['address']}** · {result['city']}")
+    if result["city"] != city:
+        st.info(f"The parcel is listed as {result['city']}. Its city permit portal was also checked.")
     if result['address'] != result['requested_address']:
         st.info(f"County address match: {result['address']} (you entered {result['requested_address']}). The house number and street name match; the county uses a different street suffix.")
     for warning in result["warnings"]:
@@ -208,6 +210,8 @@ def _address_lookup(area: str = "rowland"):
     st.link_button("View EPIC-LA public records", EPICLA + urllib.parse.quote(result['apns'][0] if result['apns'] else result['address']))
     for apn in result['apns']:
         st.link_button(f"Historical Permit Viewer · {apn}", CL.HISTORY_VIEWER + apn)
+        if result["city"] == "Diamond Bar":
+            st.link_button(f"Diamond Bar CityView · {apn}", CL.DB.property_url(apn))
     if result['documents']:
         with st.expander(f"Scanned county documents ({len(result['documents'])})"):
             st.caption("These are the parcel's archived PDFs. File upload dates are not installation dates. Open a scan to verify details missing from the permit description.")

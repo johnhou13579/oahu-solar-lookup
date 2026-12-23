@@ -5,8 +5,9 @@ import json
 import urllib.parse
 from datetime import datetime
 from . import lacounty as LA
+from . import diamondbar_lookup as DB
 
-LOOKUP_AREAS = {'rowland': ('Rowland Heights', '91748'), 'walnut': ('Walnut', '91789')}
+LOOKUP_AREAS = {'rowland': ('Rowland Heights', '91748'), 'walnut': ('Walnut', '91789'), 'diamondbar': ('Diamond Bar', '91765')}
 WALNUT_BUILDING = 'https://www.walnutca.gov/For-Residents/Departments/Community-Development/Building-Safety-Division'
 
 SUFFIXES = {'AVENUE': 'AVE', 'AV': 'AVE', 'STREET': 'ST', 'DRIVE': 'DR', 'ROAD': 'RD',
@@ -16,7 +17,7 @@ SUFFIXES = {'AVENUE': 'AVE', 'AV': 'AVE', 'STREET': 'ST', 'DRIVE': 'DR', 'ROAD':
 
 def street_address(value: str) -> str:
     value = value.upper().split(',')[0]
-    value = re.sub(r'\s+(?:ROWLAND\s+HEIGHTS|WALNUT)(?:\s+CA(?:LIFORNIA)?)?(?:\s+\d{5}(?:-\d{4})?)?\s*$', '', value)
+    value = re.sub(r'\s+(?:ROWLAND\s+HEIGHTS|WALNUT|DIAMOND\s+BAR)(?:\s+CA(?:LIFORNIA)?)?(?:\s+\d{5}(?:-\d{4})?)?\s*$', '', value)
     words = re.sub(r'[^A-Z0-9# -]', '', value).split()
     return ' '.join(SUFFIXES.get(w, w) for w in words)
 
@@ -61,8 +62,11 @@ def _json(url: str, params: dict) -> dict:
 def find_parcels(street: str, area: str = 'rowland') -> list[dict]:
     number, word = street.split()[:2]
     zipcode = LOOKUP_AREAS[area][1]
+    zip_filter = f"SitusZIP LIKE '{zipcode}%'"
+    if area == 'diamondbar':
+        zip_filter = "(SitusZIP LIKE '91765%' OR SitusZIP LIKE '91789%')"
     data = _json(PARCEL_QUERY, {
-        'where': f"SitusHouseNo = '{number}' AND upper(SitusStreet) LIKE '%{word}%' AND SitusZIP LIKE '{zipcode}%'",
+        'where': f"SitusHouseNo = '{number}' AND upper(SitusStreet) LIKE '%{word}%' AND {zip_filter}",
         'outFields': 'AIN,SitusAddress,SitusCity,SitusZIP', 'returnGeometry': 'false'})
     if 'features' not in data:
         raise RuntimeError('Invalid parcel response')
@@ -111,7 +115,7 @@ def historical_permit(row: dict, apn: str) -> dict | None:
 
 def lookup(address: str, area: str = 'rowland') -> dict:
     if area not in LOOKUP_AREAS:
-        raise ValueError('Choose Rowland Heights or Walnut.')
+        raise ValueError('Choose Rowland Heights, Walnut, or Diamond Bar.')
     city, zipcode = LOOKUP_AREAS[area]
     street = street_address(address)
     if not re.fullmatch(r'\d+[A-Z]?\s+[A-Z][A-Z0-9 # -]*', street):
@@ -151,10 +155,16 @@ def lookup(address: str, area: str = 'rowland') -> dict:
                   | {str(p['AIN']).strip() for p in parcels})
     apns = [apn for apn in apns if apn]
     records, historical = list(matched), []
+    cityview_parcels = {str(p['AIN']).strip() for p in parcels
+                        if 'DIAMOND BAR' in (p.get('SitusCity') or '').upper()}
+    if area == 'diamondbar':
+        cityview_parcels.update(apns)
     for apn in apns:
         safe = apn.replace("'", "''")
         records += attempt(f'EPIC-LA parcel {apn}', lambda: LA._get(
             f"MAIN_AIN = '{safe}' AND MODULENAME = 'PermitManagement'"))
+        if apn in cityview_parcels:
+            historical.extend(attempt(f'Diamond Bar CityView · {apn}', lambda: DB.lookup(apn, street)))
         rows = attempt(f'Historical permits · {apn}', lambda: archive_rows(apn))
         historical.extend(p for row in rows if (p := historical_permit(row, apn)))
         scans = attempt(f'Scanned documents · {apn}', lambda: archive_rows(apn, documents=True))
@@ -192,7 +202,7 @@ def lookup(address: str, area: str = 'rowland') -> dict:
         key = (old['Parcel'], old['Permit'].strip().upper())
         existing = by_permit.get(key) if old['Permit'] else None
         if existing:
-            existing['Source'] = 'EPIC-LA; Historical Permit Viewer'
+            existing['Source'] = '; '.join(dict.fromkeys([existing['Source'], old['Source']]))
             existing['Historical source URL'] = old['Source URL']
         else:
             permits.append(old)
@@ -201,9 +211,9 @@ def lookup(address: str, area: str = 'rowland') -> dict:
     active = [p for p in permits if not p['Excluded']]
     solar = [p for p in active if p['Type'] in ('solar', 'solar+battery')]
     battery = [p for p in active if p['Type'] in ('battery', 'solar+battery')]
-    return {'area': area, 'city': city, 'address': street, 'requested_address': requested_street, 'apns': apns, 'matched': bool(matched or parcels), 'permits': permits,
-            'sources': sources, 'warnings': warnings, 'documents': documents,
+    return {'area': area, 'city': 'Diamond Bar' if cityview_parcels else city, 'address': street, 'requested_address': requested_street, 'apns': apns, 'matched': bool(matched or parcels), 'permits': permits,
+            'sources': sources, 'warnings': warnings + [p['Detail warning'] for p in permits if p.get('Detail warning')], 'documents': documents,
             'solar_issued': min((p['Issued'] for p in solar if p['Issued']), default=''),
             'solar_completed': min((p['Completed'] for p in solar if p['Completed'] and
-                                    p['Status'].casefold() in ('finaled', 'finalized', 'complete', 'completed')), default=''),
+                                    p['Status'].casefold() in ('finaled', 'finalled', 'finalized', 'complete', 'completed')), default=''),
             'battery': bool(battery), 'battery_same_permit': any(p['Type'] == 'solar+battery' for p in active)}

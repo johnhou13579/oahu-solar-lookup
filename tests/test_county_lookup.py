@@ -179,3 +179,34 @@ def test_walnut_uses_selected_area_and_retains_battery_evidence(monkeypatch):
     assert r['battery'] and r['solar_issued']
     with pytest.raises(ValueError, match='matching area'):
         C.lookup('1834 Walnut Leaf Drive, Walnut, CA 91789', 'rowland')
+
+
+def test_direction_is_not_used_as_street_search_term(monkeypatch):
+    def query(url, params):
+        assert "upper(SitusStreet) LIKE '%GOLD%'" in params['where']
+        assert "LIKE '%S%'" not in params['where']
+        return {'features': [
+            {'attributes': {'AIN': '8763024026', 'SitusAddress': '1559 S GOLD CANYON DR'}},
+            {'attributes': {'AIN': 'other', 'SitusAddress': '1559 N GOLD CANYON DR'}}]}
+    monkeypatch.setattr(C, '_json', query)
+    assert find_parcels('1559 S GOLD CANYON', 'diamondbar') == [
+        {'AIN': '8763024026', 'SitusAddress': '1559 S GOLD CANYON DR'}]
+
+
+def test_directional_address_epic_search_and_exact_match(monkeypatch):
+    def get(q):
+        if 'LIKE' in q:
+            assert "LIKE '%GOLD%'" in q
+            return [record(address='1559 S Gold Canyon Drive, Diamond Bar CA 91789'),
+                    record('OTHER', address='1559 N Gold Canyon Drive, Diamond Bar CA 91789')]
+        return []
+    monkeypatch.setattr(C.LA, '_get', get)
+    monkeypatch.setattr(C.DB, 'lookup', lambda apn, address: [])
+    r = C.lookup('1559 s gold canyon', 'diamondbar')
+    assert r['matched'] and r['address'] == '1559 S GOLD CANYON DR'
+    assert len(r['permits']) == 1 and r['permits'][0]['Permit'] == 'P1'
+
+
+def test_direction_without_street_is_invalid():
+    with pytest.raises(ValueError, match='street name'):
+        C.search_terms('1559 S')

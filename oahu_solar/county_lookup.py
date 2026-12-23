@@ -22,6 +22,18 @@ def street_address(value: str) -> str:
     return ' '.join(SUFFIXES.get(w, w) for w in words)
 
 
+def search_terms(street: str) -> tuple[str, str]:
+    """County street fields omit directions, which are still kept in exact matching."""
+    words = street.split()
+    names = words[1:]
+    if names and names[0] in {'N', 'S', 'E', 'W', 'NE', 'NW', 'SE', 'SW',
+                             'NORTH', 'SOUTH', 'EAST', 'WEST'}:
+        names = names[1:]
+    if not names:
+        raise ValueError('Enter the street name after the direction.')
+    return words[0], names[0]
+
+
 class AmbiguousAddress(ValueError):
     """Several county addresses could match a suffix correction."""
 
@@ -60,7 +72,7 @@ def _json(url: str, params: dict) -> dict:
 
 
 def find_parcels(street: str, area: str = 'rowland') -> list[dict]:
-    number, word = street.split()[:2]
+    number, word = search_terms(street)
     zipcode = LOOKUP_AREAS[area][1]
     zip_filter = f"SitusZIP LIKE '{zipcode}%'"
     if area == 'diamondbar':
@@ -124,7 +136,7 @@ def lookup(address: str, area: str = 'rowland') -> dict:
         raise ValueError(f'Choose the matching area, or enter a {city} address.')
     # Leading whitespace and abbreviated suffixes occur in county records. Query loosely,
     # then compare the entire normalized street address to avoid matching nearby homes.
-    number, word = street.split()[:2]
+    number, word = search_terms(street)
     requested_street = street
     warnings, sources, documents = [], [], []
     def attempt(label, action):
@@ -143,7 +155,7 @@ def lookup(address: str, area: str = 'rowland') -> dict:
     if parcels and parcels[0].get('SitusAddress'):
         street = street_address(parcels[0]['SitusAddress'])
     candidates = attempt('EPIC-LA address search', lambda: LA._get(
-        f"upper(MAIN_ADDRESS) LIKE '%{number} %{word}%' AND "
+        f"upper(MAIN_ADDRESS) LIKE '%{number} %' AND upper(MAIN_ADDRESS) LIKE '%{word}%' AND "
         f"(upper(MAIN_ADDRESS) LIKE '%, {city.upper()} CA%' OR upper(MAIN_ADDRESS) LIKE '%{zipcode}%')"))
     if parcels:
         matched = [f for f in candidates if street_address(f['attributes'].get('MAIN_ADDRESS') or '') == street]

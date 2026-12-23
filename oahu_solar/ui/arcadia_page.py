@@ -156,13 +156,13 @@ def _cityview_link(r) -> str:
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def _live_county_lookup(address: str, area: str = "rowland", source_version: int = 6):
+def _live_county_lookup(address: str, area: str = "rowland", source_version: int = 7):
     return CL.lookup(address, area)
 
 
 def _address_lookup(area: str = "rowland"):
     city, zipcode = CL.LOOKUP_AREAS[area]
-    result_key = f"{area}_lookup_result_v6"
+    result_key = f"{area}_lookup_result_v7"
     st.markdown(f"#### Look up a {city} address")
     if area == "walnut":
         st.info("Walnut coverage: this lookup checks LA County records, including Walnut mailing addresses. City-issued Walnut permits may be missing; an empty result does not establish that there is no solar or battery.")

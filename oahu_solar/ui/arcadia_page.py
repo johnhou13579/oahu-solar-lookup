@@ -156,7 +156,7 @@ def _cityview_link(r) -> str:
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def _live_county_lookup(address: str, source_version: int = 2):
+def _live_county_lookup(address: str, source_version: int = 3):
     return CL.lookup(address)
 
 
@@ -166,19 +166,21 @@ def _address_lookup():
         address = st.text_input("Property address", placeholder="1724 Hollandale Ave, Rowland Heights, CA 91748")
         submitted = st.form_submit_button("Look up solar & battery permits")
     if submitted:
-        st.session_state.pop("rowland_lookup_result_v2", None)
+        st.session_state.pop("rowland_lookup_result_v3", None)
         try:
             with st.spinner("Checking LA County permit records…"):
-                st.session_state["rowland_lookup_result_v2"] = _live_county_lookup(address)
+                st.session_state["rowland_lookup_result_v3"] = _live_county_lookup(address)
         except ValueError as exc:
             st.warning(str(exc))
         except Exception:
             st.error("County records are unavailable right now. Try again or use the county search below.")
             st.link_button("Open county permit search", EPICLA + urllib.parse.quote(address))
-    result = st.session_state.get("rowland_lookup_result_v2")
+    result = st.session_state.get("rowland_lookup_result_v3")
     if not result:
         return
     st.write(f"**{result['address']}** · Rowland Heights")
+    if result['address'] != result['requested_address']:
+        st.info(f"County address match: {result['address']} (you entered {result['requested_address']}). The house number and street name match; the county uses a different street suffix.")
     for warning in result["warnings"]:
         st.warning(warning)
     if result["apns"]:

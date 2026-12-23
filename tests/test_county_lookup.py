@@ -118,3 +118,37 @@ def test_mirrored_modern_permit_is_not_duplicated(monkeypatch):
     r = C.lookup('1724 Hollandale Ave')
     assert len(r['permits']) == 1
     assert r['permits'][0]['Source'] == 'EPIC-LA; Historical Permit Viewer'
+
+
+def test_unique_street_suffix_correction():
+    rows = [{'address': '19369 SPRINGPORT DRIVE'}, {'address': '19369 SPRINGPORT MEADOWS DR'},
+            {'address': '19368 SPRINGPORT DR'}]
+    assert C.match_addresses(rows, '19369 SPRINGPORT ST', lambda r: r['address']) == rows[:1]
+    assert C.match_addresses(rows, '19369 SPRINGPORT', lambda r: r['address']) == rows[:1]
+
+
+def test_suffix_ambiguity_requires_exact_address():
+    rows = [{'address': '19369 SPRINGPORT DR'}, {'address': '19369 SPRINGPORT CT'}]
+    with pytest.raises(C.AmbiguousAddress, match='exact address'):
+        C.match_addresses(rows, '19369 SPRINGPORT ST', lambda r: r['address'])
+    assert C.match_addresses(rows, '19369 SPRINGPORT CT', lambda r: r['address']) == rows[1:]
+
+
+def test_suffix_correction_preserves_units_and_directions():
+    rows = [{'address': '19369 N SPRINGPORT DR'}, {'address': '19369 SPRINGPORT DR UNIT 2'}]
+    assert not C.match_addresses(rows, '19369 SPRINGPORT ST', lambda r: r['address'])
+
+
+def test_springport_lookup_corrects_address_and_returns_legacy_pv(monkeypatch):
+    monkeypatch.setattr(C, '_json', lambda u, p: {'features': [{'attributes': {
+        'AIN': '8276004031', 'SitusAddress': '19369 SPRINGPORT DR'}}]})
+    monkeypatch.setattr(C, 'find_parcels', find_parcels)
+    monkeypatch.setattr(C.LA, '_get', lambda q: [])
+    monkeypatch.setattr(C, 'archive_rows', lambda apn, documents=False: [] if documents else [{
+        'Permit ID': 'CB 1712270014', 'Permit Address': '19369 SPRINGPORT DR',
+        'Work Description': 'NEW 6.55 KW ROOF PV SOLAR SYSTEM - 23 PANELS', 'App Status': 'Finalized',
+        'Date Permit Issued': '2018/01/09', 'Date Permit Finalized': '2018/04/13'}])
+    r = C.lookup('19369 Springport St')
+    assert r['requested_address'] == '19369 SPRINGPORT ST'
+    assert r['address'] == '19369 SPRINGPORT DR'
+    assert r['solar_issued'] == '2018-01-09' and r['solar_completed'] == '2018-04-13'

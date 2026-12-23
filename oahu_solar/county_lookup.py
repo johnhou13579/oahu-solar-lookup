@@ -17,6 +17,30 @@ def street_address(value: str) -> str:
     return ' '.join(SUFFIXES.get(w, w) for w in words)
 
 
+class AmbiguousAddress(ValueError):
+    """Several county addresses could match a suffix correction."""
+
+
+def _without_suffix(address: str) -> str:
+    words = street_address(address).split()
+    if words and words[-1] in set(SUFFIXES.values()) | {'WAY', 'PLAZA', 'PKWY', 'TRL'}:
+        words.pop()
+    return ' '.join(words)
+
+
+def match_addresses(rows: list[dict], street: str, address_of) -> list[dict]:
+    """Prefer exact matches. Correct only a unique suffix variant of the full street name."""
+    exact = [r for r in rows if street_address(address_of(r) or '') == street]
+    if exact:
+        return exact
+    nearby = [r for r in rows if _without_suffix(address_of(r) or '') == _without_suffix(street)]
+    addresses = {street_address(address_of(r)) for r in nearby}
+    if len(addresses) > 1:
+        raise AmbiguousAddress('More than one county address matches. Enter the exact address: ' +
+                               '; '.join(sorted(addresses)))
+    return nearby
+
+
 PARCEL_QUERY = "https://dpw.gis.lacounty.gov/dpw/rest/services/GIS_Web_Services/MapServer/2/query"
 ARCHIVE = ("https://apps.gis.lacounty.gov/Geocortex/Essentials/GISVIEWER/REST/sites/LA_County_BPV/"
            "map/mapservices/6/layers/0/datalinks/")
@@ -37,8 +61,8 @@ def find_parcels(street: str) -> list[dict]:
         'outFields': 'AIN,SitusAddress,SitusCity,SitusZIP', 'returnGeometry': 'false'})
     if 'features' not in data:
         raise RuntimeError('Invalid parcel response')
-    return [f['attributes'] for f in data['features']
-            if street_address(f['attributes'].get('SitusAddress') or '') == street]
+    return match_addresses([f['attributes'] for f in data['features']], street,
+                           lambda r: r.get('SitusAddress'))
 
 
 def archive_rows(apn: str, documents: bool = False) -> list[dict]:
@@ -89,22 +113,32 @@ def lookup(address: str) -> dict:
     # Leading whitespace and abbreviated suffixes occur in county records. Query loosely,
     # then compare the entire normalized street address to avoid matching nearby homes.
     number, word = street.split()[:2]
+    requested_street = street
     warnings, sources, documents = [], [], []
     def attempt(label, action):
         try:
             rows = action()
             sources.append({'Source': label, 'Status': 'Checked', 'Records': len(rows)})
             return rows
+        except AmbiguousAddress:
+            raise
         except Exception:
             warnings.append(f"{label} could not be checked. Results are incomplete; try again.")
             sources.append({'Source': label, 'Status': 'Unavailable', 'Records': None})
             return []
 
     parcels = attempt('LA County parcel identification', lambda: find_parcels(street))
+    if parcels and parcels[0].get('SitusAddress'):
+        street = street_address(parcels[0]['SitusAddress'])
     candidates = attempt('EPIC-LA address search', lambda: LA._get(
         f"upper(MAIN_ADDRESS) LIKE '%{number} %{word}%' AND "
         "(upper(MAIN_ADDRESS) LIKE '%ROWLAND HEIGHTS%' OR upper(MAIN_ADDRESS) LIKE '%91748%')"))
-    matched = [f for f in candidates if street_address(f['attributes'].get('MAIN_ADDRESS') or '') == street]
+    if parcels:
+        matched = [f for f in candidates if street_address(f['attributes'].get('MAIN_ADDRESS') or '') == street]
+    else:
+        matched = match_addresses(candidates, street, lambda f: f['attributes'].get('MAIN_ADDRESS'))
+        if matched:
+            street = street_address(matched[0]['attributes']['MAIN_ADDRESS'])
     apns = sorted({str(f['attributes'].get('MAIN_AIN') or '').strip() for f in matched}
                   | {str(p['AIN']).strip() for p in parcels})
     apns = [apn for apn in apns if apn]
@@ -159,7 +193,7 @@ def lookup(address: str) -> dict:
     active = [p for p in permits if not p['Excluded']]
     solar = [p for p in active if p['Type'] in ('solar', 'solar+battery')]
     battery = [p for p in active if p['Type'] in ('battery', 'solar+battery')]
-    return {'address': street, 'apns': apns, 'matched': bool(matched or parcels), 'permits': permits,
+    return {'address': street, 'requested_address': requested_street, 'apns': apns, 'matched': bool(matched or parcels), 'permits': permits,
             'sources': sources, 'warnings': warnings, 'documents': documents,
             'solar_issued': min((p['Issued'] for p in solar if p['Issued']), default=''),
             'solar_completed': min((p['Completed'] for p in solar if p['Completed'] and

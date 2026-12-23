@@ -14,6 +14,7 @@ import streamlit as st
 
 from .. import arcadia as A
 from .. import lacounty as LA
+from .. import county_lookup as CL
 from . import fieldmap as F
 from .brand import _sync, _visits_view
 
@@ -154,10 +155,55 @@ def _cityview_link(r) -> str:
     return f'<a href="{html.escape(url)}" target="_blank">🏛 City</a>'
 
 
+@st.cache_data(ttl=900, show_spinner=False)
+def _live_county_lookup(address: str):
+    return CL.lookup(address)
+
+
+def _address_lookup():
+    st.markdown("#### Look up a Rowland Heights address")
+    with st.form("rowland_permit_lookup"):
+        address = st.text_input("Property address", placeholder="1724 Hollandale Ave, Rowland Heights, CA 91748")
+        submitted = st.form_submit_button("Look up solar & battery permits")
+    if submitted:
+        st.session_state.pop("rowland_lookup_result", None)
+        try:
+            with st.spinner("Checking LA County permit records…"):
+                st.session_state["rowland_lookup_result"] = _live_county_lookup(address)
+        except ValueError as exc:
+            st.warning(str(exc))
+        except Exception:
+            st.error("County records are unavailable right now. Try again or use the county search below.")
+            st.link_button("Open county permit search", EPICLA + urllib.parse.quote(address))
+    result = st.session_state.get("rowland_lookup_result")
+    if not result:
+        return
+    st.write(f"**{result['address']}** · Rowland Heights")
+    a, b = st.columns(2)
+    a.metric("PV permit issued", result['solar_issued'] or "Not found")
+    b.metric("PV permit finaled / completed", result['solar_completed'] or "Not confirmed")
+    st.caption("These are permit dates, not the exact installation date. Completion is shown only for a finaled or completed solar permit. Live results are cached for 15 minutes.")
+    if result['battery']:
+        st.success("Battery listed on a solar permit." if result['battery_same_permit'] else "Battery listed on a separate permit for this parcel.")
+    else:
+        st.info("Battery: not confirmed — no active battery permit found in this feed. This does not prove there is no battery.")
+    if not result['matched']:
+        st.warning("No matching address record in the county feed. Older or unindexed permits may require a county records search; installation date and battery status are unknown.")
+    elif not result['permits']:
+        st.info("Address found, but no solar or battery permits were identified in the available records.")
+    if result['permits']:
+        st.dataframe(pd.DataFrame(result['permits']), hide_index=True, use_container_width=True)
+        st.caption("Records are joined by parcel and may include other addresses on that parcel. Excluded records are canceled, expired, or otherwise inactive and do not count toward the summary.")
+    st.link_button("View EPIC-LA public records", EPICLA + urllib.parse.quote(result['apns'][0] if result['apns'] else result['address']))
+    st.link_button("County permit records & older scanned permits", "https://dpw.lacounty.gov/Building-And-Safety/permits/")
+
+
 def county_area_page(slug: str, title: bool = True):
     area = LA.AREAS[slug]
     if title:
         st.markdown(f"### 🏘 {area}, CA — Solar Homes")
+    if slug == "rowland":
+        _address_lookup()
     path = LA.db_path(slug)
     if not path:
         st.info(f"The {area} data hasn't been built yet. On the Mac: `python -m oahu_solar.lacounty {slug}`")
@@ -176,9 +222,9 @@ def county_area_page(slug: str, title: bool = True):
                       placeholder=f"Street or address (blank = all of {area})")
     hits = df
     if q.strip():
-        n = re.sub(r"[^A-Z0-9 ]", "", q.upper()).strip()
-        hits = hits[hits["address"].str.contains(re.escape(n), regex=True)
-                    | hits["street"].str.contains(re.escape(n), regex=True)]
+        n = CL.street_address(q)
+        hits = hits[hits["address"].map(CL.street_address).str.contains(re.escape(n), regex=True)
+                    | hits["street"].map(CL.street_address).str.contains(re.escape(n), regex=True)]
     total, n_bat = len(hits), int(hits["has_battery"].sum())
     if show != "All solar":
         hits = hits[hits["has_battery"] == 0]
@@ -190,7 +236,7 @@ def county_area_page(slug: str, title: bool = True):
         st.caption(f"{total:,} {'Sunrun' if terros else 'solar'} homes · {total - n_bat:,} with no battery permit "
                    f"on record · {n_bat:,} with one" + (f" · showing the first {MAP_MAX:,}" if len(hits) > MAP_MAX else ""))
     if hits.empty:
-        st.warning("No homes match. Check the spelling.")
+        st.warning("No homes match the saved list and current filter. Try All solar or use the Rowland Heights live address lookup above.")
         return
     shown = hits.head(MAP_MAX)
     geo = shown.dropna(subset=["lat", "lon"])

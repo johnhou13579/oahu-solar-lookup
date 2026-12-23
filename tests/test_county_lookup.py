@@ -7,7 +7,7 @@ archive_rows = C.archive_rows
 
 @pytest.fixture(autouse=True)
 def isolate_sources(monkeypatch):
-    monkeypatch.setattr(C, 'find_parcels', lambda street: [])
+    monkeypatch.setattr(C, 'find_parcels', lambda street, area='rowland': [])
     monkeypatch.setattr(C, 'archive_rows', lambda apn, documents=False: [])
 
 
@@ -62,7 +62,7 @@ def test_solaris_roof_is_not_pv(monkeypatch):
 
 def test_hollandale_legacy_only(monkeypatch):
     monkeypatch.setattr(C.LA, '_get', lambda q: [])
-    monkeypatch.setattr(C, 'find_parcels', lambda street: [{'AIN': '8276018018', 'SitusCity': 'LA PUENTE CA'}])
+    monkeypatch.setattr(C, 'find_parcels', lambda street, area='rowland': [{'AIN': '8276018018', 'SitusCity': 'LA PUENTE CA'}])
     historic = {'Permit ID': 'CB 1902050002', 'Permit Address': '1729  HOLLANDALE AV',
                 'App Status': 'Finalized', 'App Disposition': 'Normal',
                 'Date App Init': '2019/02/05', 'Date Permit Issued': '2019/02/08',
@@ -86,7 +86,7 @@ def test_parcel_matching_uses_street_and_zip_not_postal_city(monkeypatch):
 
 
 def test_source_outage_keeps_historical_results(monkeypatch):
-    monkeypatch.setattr(C, 'find_parcels', lambda street: [{'AIN': '123'}])
+    monkeypatch.setattr(C, 'find_parcels', lambda street, area='rowland': [{'AIN': '123'}])
     def unavailable(q):
         raise RuntimeError('offline')
     monkeypatch.setattr(C.LA, '_get', unavailable)
@@ -152,3 +152,30 @@ def test_springport_lookup_corrects_address_and_returns_legacy_pv(monkeypatch):
     assert r['requested_address'] == '19369 SPRINGPORT ST'
     assert r['address'] == '19369 SPRINGPORT DR'
     assert r['solar_issued'] == '2018-01-09' and r['solar_completed'] == '2018-04-13'
+
+
+def test_walnut_full_address_does_not_strip_walnut_street_name():
+    assert C.street_address('1834 Walnut Leaf Drive, Walnut, CA 91789') == '1834 WALNUT LEAF DR'
+    assert C.street_address('1834 Walnut Leaf Drive Walnut CA 91789') == '1834 WALNUT LEAF DR'
+    assert C.street_address('123 Walnut Ave') == '123 WALNUT AVE'
+
+
+def test_walnut_parcels_query_correct_zip(monkeypatch):
+    def query(url, params):
+        assert "91789" in params['where'] and '91748' not in params['where']
+        return {'features': [{'attributes': {'AIN': '8764013007', 'SitusAddress': '1834 WALNUT LEAF DR'}}]}
+    monkeypatch.setattr(C, '_json', query)
+    assert find_parcels('1834 WALNUT LEAF ST', 'walnut')[0]['AIN'] == '8764013007'
+
+
+def test_walnut_uses_selected_area_and_retains_battery_evidence(monkeypatch):
+    def permits(q):
+        if 'LIKE' in q:
+            assert 'WALNUT CA' in q and '91789' in q and '91748' not in q
+        return [record(address='1834 Walnut Leaf Drive, Walnut CA 91789')]
+    monkeypatch.setattr(C.LA, '_get', permits)
+    r = C.lookup('1834 Walnut Leaf Drive, Walnut, CA 91789', 'walnut')
+    assert r['city'] == 'Walnut' and r['area'] == 'walnut'
+    assert r['battery'] and r['solar_issued']
+    with pytest.raises(ValueError, match='matching area'):
+        C.lookup('1834 Walnut Leaf Drive, Walnut, CA 91789', 'rowland')

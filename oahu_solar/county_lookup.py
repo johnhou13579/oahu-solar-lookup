@@ -6,13 +6,17 @@ import urllib.parse
 from datetime import datetime
 from . import lacounty as LA
 
+LOOKUP_AREAS = {'rowland': ('Rowland Heights', '91748'), 'walnut': ('Walnut', '91789')}
+WALNUT_BUILDING = 'https://www.walnutca.gov/For-Residents/Departments/Community-Development/Building-Safety-Division'
+
 SUFFIXES = {'AVENUE': 'AVE', 'AV': 'AVE', 'STREET': 'ST', 'DRIVE': 'DR', 'ROAD': 'RD',
             'LANE': 'LN', 'COURT': 'CT', 'PLACE': 'PL', 'BOULEVARD': 'BLVD',
             'CIRCLE': 'CIR', 'TERRACE': 'TER'}
 
 
 def street_address(value: str) -> str:
-    value = re.split(r'\bROWLAND\s+HEIGHTS\b', value.upper())[0].split(',')[0]
+    value = value.upper().split(',')[0]
+    value = re.sub(r'\s+(?:ROWLAND\s+HEIGHTS|WALNUT)(?:\s+CA(?:LIFORNIA)?)?(?:\s+\d{5}(?:-\d{4})?)?\s*$', '', value)
     words = re.sub(r'[^A-Z0-9# -]', '', value).split()
     return ' '.join(SUFFIXES.get(w, w) for w in words)
 
@@ -54,10 +58,11 @@ def _json(url: str, params: dict) -> dict:
     return data
 
 
-def find_parcels(street: str) -> list[dict]:
+def find_parcels(street: str, area: str = 'rowland') -> list[dict]:
     number, word = street.split()[:2]
+    zipcode = LOOKUP_AREAS[area][1]
     data = _json(PARCEL_QUERY, {
-        'where': f"SitusHouseNo = '{number}' AND upper(SitusStreet) LIKE '%{word}%' AND SitusZIP LIKE '91748%'",
+        'where': f"SitusHouseNo = '{number}' AND upper(SitusStreet) LIKE '%{word}%' AND SitusZIP LIKE '{zipcode}%'",
         'outFields': 'AIN,SitusAddress,SitusCity,SitusZIP', 'returnGeometry': 'false'})
     if 'features' not in data:
         raise RuntimeError('Invalid parcel response')
@@ -104,12 +109,15 @@ def historical_permit(row: dict, apn: str) -> dict | None:
             'Excluded': any(v.casefold() in {x.casefold() for x in LA.DEAD} for v in (status, disposition))}
 
 
-def lookup(address: str) -> dict:
+def lookup(address: str, area: str = 'rowland') -> dict:
+    if area not in LOOKUP_AREAS:
+        raise ValueError('Choose Rowland Heights or Walnut.')
+    city, zipcode = LOOKUP_AREAS[area]
     street = street_address(address)
     if not re.fullmatch(r'\d+[A-Z]?\s+[A-Z][A-Z0-9 # -]*', street):
         raise ValueError('Enter a house number and street, such as 1724 Hollandale Ave.')
-    if ',' in address and 'ROWLAND HEIGHTS' not in address.upper() and address.split(',', 1)[1].strip():
-        raise ValueError('This lookup currently supports Rowland Heights addresses.')
+    if ',' in address and city.upper() not in address.upper() and address.split(',', 1)[1].strip():
+        raise ValueError(f'Choose the matching area, or enter a {city} address.')
     # Leading whitespace and abbreviated suffixes occur in county records. Query loosely,
     # then compare the entire normalized street address to avoid matching nearby homes.
     number, word = street.split()[:2]
@@ -127,12 +135,12 @@ def lookup(address: str) -> dict:
             sources.append({'Source': label, 'Status': 'Unavailable', 'Records': None})
             return []
 
-    parcels = attempt('LA County parcel identification', lambda: find_parcels(street))
+    parcels = attempt('LA County parcel identification', lambda: find_parcels(street, area))
     if parcels and parcels[0].get('SitusAddress'):
         street = street_address(parcels[0]['SitusAddress'])
     candidates = attempt('EPIC-LA address search', lambda: LA._get(
         f"upper(MAIN_ADDRESS) LIKE '%{number} %{word}%' AND "
-        "(upper(MAIN_ADDRESS) LIKE '%ROWLAND HEIGHTS%' OR upper(MAIN_ADDRESS) LIKE '%91748%')"))
+        f"(upper(MAIN_ADDRESS) LIKE '%, {city.upper()} CA%' OR upper(MAIN_ADDRESS) LIKE '%{zipcode}%')"))
     if parcels:
         matched = [f for f in candidates if street_address(f['attributes'].get('MAIN_ADDRESS') or '') == street]
     else:
@@ -193,7 +201,7 @@ def lookup(address: str) -> dict:
     active = [p for p in permits if not p['Excluded']]
     solar = [p for p in active if p['Type'] in ('solar', 'solar+battery')]
     battery = [p for p in active if p['Type'] in ('battery', 'solar+battery')]
-    return {'address': street, 'requested_address': requested_street, 'apns': apns, 'matched': bool(matched or parcels), 'permits': permits,
+    return {'area': area, 'city': city, 'address': street, 'requested_address': requested_street, 'apns': apns, 'matched': bool(matched or parcels), 'permits': permits,
             'sources': sources, 'warnings': warnings, 'documents': documents,
             'solar_issued': min((p['Issued'] for p in solar if p['Issued']), default=''),
             'solar_completed': min((p['Completed'] for p in solar if p['Completed'] and

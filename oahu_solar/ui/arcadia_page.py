@@ -156,29 +156,34 @@ def _cityview_link(r) -> str:
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def _live_county_lookup(address: str, source_version: int = 3):
-    return CL.lookup(address)
+def _live_county_lookup(address: str, area: str = "rowland", source_version: int = 4):
+    return CL.lookup(address, area)
 
 
-def _address_lookup():
-    st.markdown("#### Look up a Rowland Heights address")
-    with st.form("rowland_permit_lookup"):
-        address = st.text_input("Property address", placeholder="1724 Hollandale Ave, Rowland Heights, CA 91748")
+def _address_lookup(area: str = "rowland"):
+    city, zipcode = CL.LOOKUP_AREAS[area]
+    result_key = f"{area}_lookup_result_v4"
+    st.markdown(f"#### Look up a {city} address")
+    if area == "walnut":
+        st.info("Walnut coverage: this lookup checks LA County records, including Walnut mailing addresses. City-issued Walnut permits may be missing; an empty result does not establish that there is no solar or battery.")
+        st.link_button("City of Walnut Building & Safety", CL.WALNUT_BUILDING)
+    with st.form(f"{area}_permit_lookup"):
+        address = st.text_input("Property address", placeholder=f"House number and street, {city}, CA {zipcode}")
         submitted = st.form_submit_button("Look up solar & battery permits")
     if submitted:
-        st.session_state.pop("rowland_lookup_result_v3", None)
+        st.session_state.pop(result_key, None)
         try:
             with st.spinner("Checking LA County permit records…"):
-                st.session_state["rowland_lookup_result_v3"] = _live_county_lookup(address)
+                st.session_state[result_key] = _live_county_lookup(address, area)
         except ValueError as exc:
             st.warning(str(exc))
         except Exception:
             st.error("County records are unavailable right now. Try again or use the county search below.")
             st.link_button("Open county permit search", EPICLA + urllib.parse.quote(address))
-    result = st.session_state.get("rowland_lookup_result_v3")
+    result = st.session_state.get(result_key)
     if not result:
         return
-    st.write(f"**{result['address']}** · Rowland Heights")
+    st.write(f"**{result['address']}** · {city}")
     if result['address'] != result['requested_address']:
         st.info(f"County address match: {result['address']} (you entered {result['requested_address']}). The house number and street name match; the county uses a different street suffix.")
     for warning in result["warnings"]:
@@ -210,16 +215,18 @@ def _address_lookup():
                 st.link_button(document['File'], document['URL'])
     with st.expander("Sources checked"):
         st.dataframe(pd.DataFrame(result['sources']), hide_index=True, use_container_width=True)
-    st.caption("The live lookup includes historical records that may be missing from the saved map below.")
+    st.caption("The live lookup includes historical records that may be missing from saved solar-home lists.")
 
 
 def county_area_page(slug: str, title: bool = True):
-    area = LA.AREAS[slug]
+    area = CL.LOOKUP_AREAS[slug][0] if slug in CL.LOOKUP_AREAS else LA.AREAS[slug]
     if title:
         st.markdown(f"### 🏘 {area}, CA — Solar Homes")
-    if slug == "rowland":
-        _address_lookup()
+    if slug in CL.LOOKUP_AREAS:
+        _address_lookup(slug)
     path = LA.db_path(slug)
+    if not path and slug in CL.LOOKUP_AREAS:
+        return
     if not path:
         st.info(f"The {area} data hasn't been built yet. On the Mac: `python -m oahu_solar.lacounty {slug}`")
         return
@@ -251,7 +258,7 @@ def county_area_page(slug: str, title: bool = True):
         st.caption(f"{total:,} {'Sunrun' if terros else 'solar'} homes · {total - n_bat:,} with no battery permit "
                    f"on record · {n_bat:,} with one" + (f" · showing the first {MAP_MAX:,}" if len(hits) > MAP_MAX else ""))
     if hits.empty:
-        st.warning("No homes match the saved list and current filter. Try All solar or use the Rowland Heights live address lookup above.")
+        st.warning("No homes match the saved list and current filter. Try All solar or use the live address lookup where available.")
         return
     shown = hits.head(MAP_MAX)
     geo = shown.dropna(subset=["lat", "lon"])
@@ -298,10 +305,11 @@ def county_area_page(slug: str, title: bool = True):
 
 def rowland_page():
     st.markdown("### 🏘 SoCal Solar Homes")
-    slugs = [s for s in LA.AREAS if LA.db_path(s)]
+    areas = {**LA.AREAS, **{s: value[0] for s, value in CL.LOOKUP_AREAS.items()}}
+    slugs = [s for s in areas if LA.db_path(s) or s in CL.LOOKUP_AREAS]
     if not slugs:
         st.info("No area data yet. On the Mac: `python -m oahu_solar.lacounty terros` / `... aca`")
         return
     slug = st.selectbox("Area", slugs, key="la_area", label_visibility="collapsed",
-                        format_func=lambda s: LA.AREAS[s])
+                        format_func=lambda s: areas[s])
     county_area_page(slug, title=False)

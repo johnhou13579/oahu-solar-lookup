@@ -156,7 +156,7 @@ def _cityview_link(r) -> str:
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def _live_county_lookup(address: str):
+def _live_county_lookup(address: str, source_version: int = 2):
     return CL.lookup(address)
 
 
@@ -166,19 +166,23 @@ def _address_lookup():
         address = st.text_input("Property address", placeholder="1724 Hollandale Ave, Rowland Heights, CA 91748")
         submitted = st.form_submit_button("Look up solar & battery permits")
     if submitted:
-        st.session_state.pop("rowland_lookup_result", None)
+        st.session_state.pop("rowland_lookup_result_v2", None)
         try:
             with st.spinner("Checking LA County permit records…"):
-                st.session_state["rowland_lookup_result"] = _live_county_lookup(address)
+                st.session_state["rowland_lookup_result_v2"] = _live_county_lookup(address)
         except ValueError as exc:
             st.warning(str(exc))
         except Exception:
             st.error("County records are unavailable right now. Try again or use the county search below.")
             st.link_button("Open county permit search", EPICLA + urllib.parse.quote(address))
-    result = st.session_state.get("rowland_lookup_result")
+    result = st.session_state.get("rowland_lookup_result_v2")
     if not result:
         return
     st.write(f"**{result['address']}** · Rowland Heights")
+    for warning in result["warnings"]:
+        st.warning(warning)
+    if result["apns"]:
+        st.caption("Parcel: " + ", ".join(result["apns"]))
     a, b = st.columns(2)
     a.metric("PV permit issued", result['solar_issued'] or "Not found")
     b.metric("PV permit finaled / completed", result['solar_completed'] or "Not confirmed")
@@ -186,16 +190,25 @@ def _address_lookup():
     if result['battery']:
         st.success("Battery listed on a solar permit." if result['battery_same_permit'] else "Battery listed on a separate permit for this parcel.")
     else:
-        st.info("Battery: not confirmed — no active battery permit found in this feed. This does not prove there is no battery.")
+        st.info("Battery: not confirmed — no battery evidence found in the retrieved permit descriptions. Scanned PDFs have not been automatically read; this does not prove there is no battery.")
     if not result['matched']:
-        st.warning("No matching address record in the county feed. Older or unindexed permits may require a county records search; installation date and battery status are unknown.")
+        st.warning("No matching address or parcel was identified in the available sources. Historical permits cannot be checked without a parcel; installation date and battery status remain unknown.")
     elif not result['permits']:
         st.info("Address found, but no solar or battery permits were identified in the available records.")
     if result['permits']:
         st.dataframe(pd.DataFrame(result['permits']), hide_index=True, use_container_width=True)
         st.caption("Records are joined by parcel and may include other addresses on that parcel. Excluded records are canceled, expired, or otherwise inactive and do not count toward the summary.")
     st.link_button("View EPIC-LA public records", EPICLA + urllib.parse.quote(result['apns'][0] if result['apns'] else result['address']))
-    st.link_button("County permit records & older scanned permits", "https://dpw.lacounty.gov/Building-And-Safety/permits/")
+    for apn in result['apns']:
+        st.link_button(f"Historical Permit Viewer · {apn}", CL.HISTORY_VIEWER + apn)
+    if result['documents']:
+        with st.expander(f"Scanned county documents ({len(result['documents'])})"):
+            st.caption("These are the parcel's archived PDFs. File upload dates are not installation dates. Open a scan to verify details missing from the permit description.")
+            for document in result['documents']:
+                st.link_button(document['File'], document['URL'])
+    with st.expander("Sources checked"):
+        st.dataframe(pd.DataFrame(result['sources']), hide_index=True, use_container_width=True)
+    st.caption("The live lookup includes historical records that may be missing from the saved map below.")
 
 
 def county_area_page(slug: str, title: bool = True):

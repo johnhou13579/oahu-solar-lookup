@@ -1,6 +1,9 @@
-"""Live, exact-address EPIC-LA lookup, independent of the solar map snapshot."""
+"""Live parcel-based lookup across EPIC-LA and the county historical permit viewer."""
 from __future__ import annotations
 import re
+import json
+import urllib.parse
+from datetime import datetime
 from . import lacounty as LA
 
 SUFFIXES = {'AVENUE': 'AVE', 'AV': 'AVE', 'STREET': 'ST', 'DRIVE': 'DR', 'ROAD': 'RD',
@@ -14,6 +17,69 @@ def street_address(value: str) -> str:
     return ' '.join(SUFFIXES.get(w, w) for w in words)
 
 
+PARCEL_QUERY = "https://dpw.gis.lacounty.gov/dpw/rest/services/GIS_Web_Services/MapServer/2/query"
+ARCHIVE = ("https://apps.gis.lacounty.gov/Geocortex/Essentials/GISVIEWER/REST/sites/LA_County_BPV/"
+           "map/mapservices/6/layers/0/datalinks/")
+HISTORY_VIEWER = "https://apps.gis.lacounty.gov/dpw/m/?viewer=bpv_wf5&AIN="
+
+
+def _json(url: str, params: dict) -> dict:
+    data = json.loads(LA.A._get(url + '?' + urllib.parse.urlencode({**params, 'f': 'json'}), timeout=30))
+    if 'error' in data:
+        raise RuntimeError('County source returned an error')
+    return data
+
+
+def find_parcels(street: str) -> list[dict]:
+    number, word = street.split()[:2]
+    data = _json(PARCEL_QUERY, {
+        'where': f"SitusHouseNo = '{number}' AND upper(SitusStreet) LIKE '%{word}%' AND SitusZIP LIKE '91748%'",
+        'outFields': 'AIN,SitusAddress,SitusCity,SitusZIP', 'returnGeometry': 'false'})
+    if 'features' not in data:
+        raise RuntimeError('Invalid parcel response')
+    return [f['attributes'] for f in data['features']
+            if street_address(f['attributes'].get('SitusAddress') or '') == street]
+
+
+def archive_rows(apn: str, documents: bool = False) -> list[dict]:
+    source = 'GISP_Dapts_Webservice' if documents else 'GISP_Dapts'
+    data = _json(ARCHIVE + source + '/link', {'pff_AIN': apn})
+    if 'results' not in data:
+        raise RuntimeError('Invalid historical permit response')
+    rows = []
+    for result in data['results']:
+        linked = result['linkedData']
+        rows.extend(dict(zip(linked['columns'], r['row'])) for r in linked['rows'])
+    return rows
+
+
+def _historical_date(value: str) -> str:
+    if not value or not value.strip():
+        return ''
+    try:
+        return datetime.strptime(value.strip(), '%Y/%m/%d').strftime('%Y-%m-%d')
+    except ValueError:
+        return ''
+
+
+def historical_permit(row: dict, apn: str) -> dict | None:
+    desc = (row.get('Work Description') or '').strip()
+    cleaned = re.sub(r'\bSOLARIS\b', '', desc, flags=re.I)
+    kind = LA.kind({'WORKCLASS_NAME': 'Simple', 'DESCRIPTION': cleaned})
+    if not kind:
+        return None
+    status = (row.get('App Status') or 'Unknown').strip()
+    disposition = (row.get('App Disposition') or '').strip()
+    return {'Permit': (row.get('Permit ID') or '').strip(), 'Address': (row.get('Permit Address') or '').strip(),
+            'Parcel': apn, 'Type': kind, 'Status': status, 'Disposition': disposition,
+            'Applied': _historical_date(row.get('Date App Init')),
+            'Issued': _historical_date(row.get('Date Permit Issued')),
+            'Completed': _historical_date(row.get('Date Permit Finalized')),
+            'Description': desc, 'Source': 'Historical Permit Viewer',
+            'Source URL': HISTORY_VIEWER + apn,
+            'Excluded': any(v.casefold() in {x.casefold() for x in LA.DEAD} for v in (status, disposition))}
+
+
 def lookup(address: str) -> dict:
     street = street_address(address)
     if not re.fullmatch(r'\d+[A-Z]?\s+[A-Z][A-Z0-9 # -]*', street):
@@ -23,14 +89,39 @@ def lookup(address: str) -> dict:
     # Leading whitespace and abbreviated suffixes occur in county records. Query loosely,
     # then compare the entire normalized street address to avoid matching nearby homes.
     number, word = street.split()[:2]
-    candidates = LA._get(f"upper(MAIN_ADDRESS) LIKE '%{number} %{word}%' AND "
-                         "upper(MAIN_ADDRESS) LIKE '%ROWLAND HEIGHTS%'")
+    warnings, sources, documents = [], [], []
+    def attempt(label, action):
+        try:
+            rows = action()
+            sources.append({'Source': label, 'Status': 'Checked', 'Records': len(rows)})
+            return rows
+        except Exception:
+            warnings.append(f"{label} could not be checked. Results are incomplete; try again.")
+            sources.append({'Source': label, 'Status': 'Unavailable', 'Records': None})
+            return []
+
+    parcels = attempt('LA County parcel identification', lambda: find_parcels(street))
+    candidates = attempt('EPIC-LA address search', lambda: LA._get(
+        f"upper(MAIN_ADDRESS) LIKE '%{number} %{word}%' AND "
+        "(upper(MAIN_ADDRESS) LIKE '%ROWLAND HEIGHTS%' OR upper(MAIN_ADDRESS) LIKE '%91748%')"))
     matched = [f for f in candidates if street_address(f['attributes'].get('MAIN_ADDRESS') or '') == street]
-    apns = sorted({str(f['attributes'].get('MAIN_AIN') or '').strip() for f in matched} - {''})
-    records = list(matched)
+    apns = sorted({str(f['attributes'].get('MAIN_AIN') or '').strip() for f in matched}
+                  | {str(p['AIN']).strip() for p in parcels})
+    apns = [apn for apn in apns if apn]
+    records, historical = list(matched), []
     for apn in apns:
         safe = apn.replace("'", "''")
-        records += LA._get(f"MAIN_AIN = '{safe}' AND MODULENAME = 'PermitManagement'")
+        records += attempt(f'EPIC-LA parcel {apn}', lambda: LA._get(
+            f"MAIN_AIN = '{safe}' AND MODULENAME = 'PermitManagement'"))
+        rows = attempt(f'Historical permits · {apn}', lambda: archive_rows(apn))
+        historical.extend(p for row in rows if (p := historical_permit(row, apn)))
+        scans = attempt(f'Scanned documents · {apn}', lambda: archive_rows(apn, documents=True))
+        for scan in scans:
+            url = scan.get('File Link') or ''
+            if urllib.parse.urlparse(url).hostname == 'pwbsdnas.blob.core.windows.net' and url.startswith('https://'):
+                documents.append({'File': scan.get('File Name') or 'Scanned permit', 'URL': url, 'Parcel': apn})
+    if not apns:
+        sources.append({'Source': 'Historical permits and scans', 'Status': 'Not checked — parcel not identified', 'Records': None})
     permits, seen = [], set()
     for f in records:
         a = f['attributes']
@@ -50,14 +141,27 @@ def lookup(address: str) -> dict:
                         'Parcel': str(a.get('MAIN_AIN') or ''), 'Type': kind, 'Status': status,
                         'Applied': LA._date(a.get('APPLY_DATE')), 'Issued': LA._date(a.get('ISSUANCE_DATE')),
                         'Completed': LA._date(a.get('COMPLETE_DATE')),
-                        'Description': a.get('DESCRIPTION') or '',
+                        'Description': a.get('DESCRIPTION') or '', 'Source': 'EPIC-LA',
+                        'Source URL': 'https://losangelescountyca-energovweb.tylerhost.net/apps/selfservice#/search?st=' + urllib.parse.quote(str(key)),
                         'Excluded': status.casefold() in {s.casefold() for s in LA.DEAD}})
+    # The historical viewer also mirrors some newer EPIC records. Count each permit once.
+    by_permit = {(p['Parcel'], p['Permit'].strip().upper()): p for p in permits}
+    for old in historical:
+        key = (old['Parcel'], old['Permit'].strip().upper())
+        existing = by_permit.get(key) if old['Permit'] else None
+        if existing:
+            existing['Source'] = 'EPIC-LA; Historical Permit Viewer'
+            existing['Historical source URL'] = old['Source URL']
+        else:
+            permits.append(old)
+            by_permit[key] = old
     permits.sort(key=lambda p: p['Issued'] or p['Applied'])
     active = [p for p in permits if not p['Excluded']]
     solar = [p for p in active if p['Type'] in ('solar', 'solar+battery')]
     battery = [p for p in active if p['Type'] in ('battery', 'solar+battery')]
-    return {'address': street, 'apns': apns, 'matched': bool(matched), 'permits': permits,
+    return {'address': street, 'apns': apns, 'matched': bool(matched or parcels), 'permits': permits,
+            'sources': sources, 'warnings': warnings, 'documents': documents,
             'solar_issued': min((p['Issued'] for p in solar if p['Issued']), default=''),
             'solar_completed': min((p['Completed'] for p in solar if p['Completed'] and
-                                    p['Status'].casefold() in ('finaled', 'complete', 'completed')), default=''),
+                                    p['Status'].casefold() in ('finaled', 'finalized', 'complete', 'completed')), default=''),
             'battery': bool(battery), 'battery_same_permit': any(p['Type'] == 'solar+battery' for p in active)}

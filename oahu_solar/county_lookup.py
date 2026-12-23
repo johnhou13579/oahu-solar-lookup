@@ -210,10 +210,13 @@ def lookup(address: str, area: str = 'rowland') -> dict:
     permits.sort(key=lambda p: p['Issued'] or p['Applied'])
     active = [p for p in permits if not p['Excluded']]
     solar = [p for p in active if p['Type'] in ('solar', 'solar+battery')]
+    issued_solar = solar + [p for p in permits if p['Type'] in ('solar', 'solar+battery')
+                            and p['Status'].casefold() == 'expired' and p['Issued']]
     battery = [p for p in active if p['Type'] in ('battery', 'solar+battery')]
     return {'area': area, 'city': 'Diamond Bar' if cityview_parcels else city, 'address': street, 'requested_address': requested_street, 'apns': apns, 'matched': bool(matched or parcels), 'permits': permits,
             'sources': sources, 'warnings': warnings + [p['Detail warning'] for p in permits if p.get('Detail warning')], 'documents': documents,
-            'solar_issued': min((p['Issued'] for p in solar if p['Issued']), default=''),
+            'solar_issued': min((p['Issued'] for p in issued_solar if p['Issued']), default=''),
+            'expired_solar': any(p['Status'].casefold() == 'expired' for p in issued_solar),
             'solar_completed': min((p['Completed'] for p in solar if p['Completed'] and
                                     p['Status'].casefold() in ('finaled', 'finalled', 'finalized', 'complete', 'completed')), default=''),
             'battery': bool(battery), 'battery_same_permit': any(p['Type'] == 'solar+battery' for p in active)}

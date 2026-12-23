@@ -156,13 +156,13 @@ def _cityview_link(r) -> str:
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def _live_county_lookup(address: str, area: str = "rowland", source_version: int = 5):
+def _live_county_lookup(address: str, area: str = "rowland", source_version: int = 6):
     return CL.lookup(address, area)
 
 
 def _address_lookup(area: str = "rowland"):
     city, zipcode = CL.LOOKUP_AREAS[area]
-    result_key = f"{area}_lookup_result_v5"
+    result_key = f"{area}_lookup_result_v6"
     st.markdown(f"#### Look up a {city} address")
     if area == "walnut":
         st.info("Walnut coverage: this lookup checks LA County records, including Walnut mailing addresses. City-issued Walnut permits may be missing; an empty result does not establish that there is no solar or battery.")
@@ -196,6 +196,8 @@ def _address_lookup(area: str = "rowland"):
     a.metric("PV permit issued", result['solar_issued'] or "Not found")
     b.metric("PV permit finaled / completed", result['solar_completed'] or "Not confirmed")
     st.caption("These are permit dates, not the exact installation date. Completion is shown only for a finaled or completed solar permit. Live results are cached for 15 minutes.")
+    if result['expired_solar']:
+        st.warning("An issued solar permit is marked Expired. Its issue date is shown, but it does not confirm completed installation. Check the permit status and inspections below.")
     if result['battery']:
         st.success("Battery listed on a solar permit." if result['battery_same_permit'] else "Battery listed on a separate permit for this parcel.")
     else:
@@ -211,7 +213,9 @@ def _address_lookup(area: str = "rowland"):
     for apn in result['apns']:
         st.link_button(f"Historical Permit Viewer · {apn}", CL.HISTORY_VIEWER + apn)
         if result["city"] == "Diamond Bar":
-            st.link_button(f"Diamond Bar CityView · {apn}", CL.DB.property_url(apn))
+            city_url = next((p['Property URL'] for p in result['permits']
+                             if p['Parcel'] == apn and p.get('Property URL')), CL.DB.property_url(apn))
+            st.link_button(f"Diamond Bar CityView · {apn}", city_url)
     if result['documents']:
         with st.expander(f"Scanned county documents ({len(result['documents'])})"):
             st.caption("These are the parcel's archived PDFs. File upload dates are not installation dates. Open a scan to verify details missing from the permit description.")

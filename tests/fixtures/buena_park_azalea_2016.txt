@@ -1,0 +1,4 @@
+Permit #                      Address                           Project Descriptio                                                                            Status                             Job Valuation
+B16-1148                    7943 AZALEA                        INSTALL           12 ROOF MOUNTED SOLAR PANELS                                            , 3.060 KW, Status:ISSUED                     $12,000.00
+Sub Type      : ALT  _RES                                      12 MICRO INVERTERS                                                                     Issued Date:      6/6/16
+                                                                                                                                                    Finaled Date:

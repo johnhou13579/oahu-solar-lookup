@@ -45,3 +45,21 @@ create policy "app" on dpp_lookups for all to anon using (true) with check (true
 
 Add `SUPABASE_URL` (Project URL) and `SUPABASE_KEY` (the anon / publishable key, never the secret one) to the
 app's Secrets. Knocked marks and the battery-check results are then shared between devices.
+
+## Buena Park report index
+
+The Buena Park address form reads `deploy/data/buena_park.json.gz`. This is a snapshot of the city's monthly
+issued-permit PDFs, not a live or complete property history. The UI shows the build date and report pages that
+could not be indexed. Payment dates are never used as issue dates. Only permit/address/scope/date fields are
+shipped; owner names and contact fields are omitted.
+
+To refresh the index locally:
+
+```sh
+.venv/bin/pip install -r scripts/requirements-permit-reports.txt
+.venv/bin/python scripts/build_buena_park.py
+.venv/bin/python -m pytest tests/test_buena_park.py
+```
+
+Review the generated coverage and a few source-linked matches before committing the index. PDF dependencies
+are build-time only; Streamlit reads the gzip JSON with the Python standard library.

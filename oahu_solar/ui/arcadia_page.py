@@ -313,11 +313,15 @@ def county_area_page(slug: str, title: bool = True):
 
 def rowland_page():
     st.markdown("### 🏘 SoCal Solar Homes")
-    areas = {**LA.AREAS, **{s: value[0] for s, value in CL.LOOKUP_AREAS.items()}}
-    slugs = [s for s in areas if LA.db_path(s) or s in CL.LOOKUP_AREAS]
+    areas = {**LA.AREAS, **{s: value[0] for s, value in CL.LOOKUP_AREAS.items()}, "buenapark": "Buena Park"}
+    slugs = [s for s in areas if LA.db_path(s) or s in CL.LOOKUP_AREAS or s == "buenapark"]
     if not slugs:
         st.info("No area data yet. On the Mac: `python -m oahu_solar.lacounty terros` / `... aca`")
         return
     slug = st.selectbox("Area", slugs, key="la_area", label_visibility="collapsed",
                         format_func=lambda s: areas[s])
-    county_area_page(slug, title=False)
+    if slug == "buenapark":
+        from .buena_park_page import page
+        page()
+    else:
+        county_area_page(slug, title=False)

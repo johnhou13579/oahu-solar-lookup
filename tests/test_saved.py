@@ -91,3 +91,10 @@ def test_area_check_keeps_saved_colours_when_the_site_is_down(dead_site, monkeyp
     monkeypatch.setattr(st, "session_state", state)
     Bd._check(pd.DataFrame([dict(property_key="k", tmk="87020045")]))
     assert state["sr_checked"] == {} and state["sr_auto"] is None and state["sr_auto_err"]
+
+
+def test_permits_button_opens_the_new_site_without_a_dpp_page():
+    from oahu_solar.ui import quick as Q
+    assert "honolulu.my.site.com/s/global-search/87020045" in Q._permits_button("", "87020045", "")
+    assert "dppweb" in Q._permits_button(dpp._object_url("1"), "87020045", "")
+    assert Q._permits_button("", "", "") == ""

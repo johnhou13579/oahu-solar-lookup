@@ -102,7 +102,17 @@ def _permit_line(p: dpp.DPPPermit, cls: str = "") -> str:
             f"{_highlight(short_desc(p.description))}<span class='qc-d'>{html.escape(note)}</span></div>")
 
 
-def _actions(addr: str, directions: str, dpp_url: str = ""):
+def _permits_button(dpp_url: str, tmk: str, style: str) -> str:
+    """The home's page on DPP's old site; without one (that site is down), the lot's permits on the City's new site."""
+    if dpp_url:
+        return dpp.permits_tab_form(dpp_url, "🏛 City permits", style)
+    if tmk:
+        from ..portal import SITE
+        return f'<a href="{SITE}/s/global-search/{html.escape(tmk)}" target="_blank" style="{style}">🏛 City permits</a>'
+    return ""
+
+
+def _actions(addr: str, directions: str, dpp_url: str = "", tmk: str = ""):
     """Copy-address + Directions side by side (an HTML strip so they stay on one row on a phone).
     Copy falls back to execCommand so it works over plain http too."""
     import json
@@ -112,7 +122,7 @@ def _actions(addr: str, directions: str, dpp_url: str = ""):
     components.html(f"""
 <div style="display:flex;gap:6px;margin:0">
   <button id="c" style="{btn}">📋 Copy</button>
-  {dpp.permits_tab_form(dpp_url, "🏛 City permits", btn) if dpp_url else ''}
+  {_permits_button(dpp_url, tmk, btn)}
   <a href="{html.escape(directions)}" target="_blank" style="{btn}">🧭 Directions</a>
 </div>
 <script>
@@ -269,7 +279,7 @@ def _check_one(addr: str, tmk: str = "", compact: bool = False, own_apps: set[st
                     + (f"<div class='qc-s'>{' · '.join(bits)}</div>" if bits else "") + c["lines"],
                     unsafe_allow_html=True)
         _actions(shown, directions or "https://www.google.com/maps/dir/?api=1&destination="
-                 + urllib.parse.quote(f"{shown}, HI"), url)
+                 + urllib.parse.quote(f"{shown}, HI"), url, tmk)
         label = f"All permits on this parcel ({c['n_all']})" if c["n_all"] else "No permits listed by the City"
         if not url:  # saved data covers this home only, not the whole parcel
             label = f"Saved permits for this home ({c['n_all']})"

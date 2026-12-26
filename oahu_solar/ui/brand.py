@@ -206,11 +206,14 @@ def _linked_apps(keys: list[str] = (), tmks: list[str] = ()) -> dict[str, set[st
 
 @st.cache_data(show_spinner=False)
 def _portal_status(_df: pd.DataFrame, version: float) -> tuple[dict, set]:
+    return _match_homes(_df, P.index() if version else {})
+
+
+def _match_homes(_df: pd.DataFrame, idx: dict) -> tuple[dict, set]:
     """Every home's answer from the City's permit search: ({key: battery permits}, {keys with none found}).
     A permit belongs to a home when its TMK and house number match (or it's the lot's only home). On a lot with
     several homes, or for a condo unit, a permit that doesn't say which home is tied to one by its application
     number, through the open data's links; if it can't be tied to any home, the lot's homes stay for 🔋 Check."""
-    idx = P.index() if version else {}
     if not idx:
         return {}, set()
     lot: dict[str, list[dict]] = {}
@@ -273,12 +276,26 @@ def _new_verdict(ps: list[dict]) -> str:
     return f"Battery permit {p['permit']} ({when})"
 
 
+def _site_up() -> bool:
+    """False when the City's site isn't answering: homes keep the colours they have (a ⚠️ on each would hide
+    them), "Check all" stops, and the page says why on its next run."""
+    try:
+        dpp.require_up()
+        return True
+    except dpp.DPPDown:
+        st.session_state["sr_auto"] = None
+        st.session_state["sr_auto_err"] = True
+        return False
+
+
 def _check(rows: pd.DataFrame, where=None):
     from concurrent.futures import ThreadPoolExecutor, as_completed
     done = st.session_state.setdefault("sr_checked", {})
     force = st.session_state.setdefault("sr_force", set())
     todo = [r for r in rows.itertuples() if r.property_key not in done]
     if not todo:
+        return
+    if not _site_up():
         return
     for r in todo:
         if not r.tmk:
@@ -575,15 +592,16 @@ def brand_page():
                       "(and owners)." if n_search else ""))
         if c2.button("🔄 Re-check", width="stretch", help="Forget the saved results for these homes and "
                      "read the City's site again (25 at a time, with the Check button)"):
-            ss = st.session_state
-            keys = set(hits["property_key"])
-            ss["sr_force"] = ss.setdefault("sr_force", set()) | {t for t in hits["tmk"] if t}
-            for d in ("sr_checked", "sr_at", "sr_panels", "sr_bulk"):
-                for k in keys & set(ss.get(d, {})):
-                    del ss[d][k]
+            if _site_up():  # don't forget results that can't be read again right now
+                keys = set(hits["property_key"])
+                ss["sr_force"] = ss.setdefault("sr_force", set()) | {t for t in hits["tmk"] if t}
+                for d in ("sr_checked", "sr_at", "sr_panels", "sr_bulk"):
+                    for k in keys & set(ss.get(d, {})):
+                        del ss[d][k]
             st.rerun()
     if ss.pop("sr_auto_err", False):
-        st.warning("Stopped checking: the City's site didn't answer for a whole batch. Try again in a few minutes.")
+        st.warning("Stopped checking: the City's site isn't answering. Saved results are still shown. Try again in a "
+                   "few minutes.")
     progress = st.empty()  # the check runs after the map is drawn, so the map stays on screen meanwhile
 
     shown = hits.head(MAP_MAX)
@@ -597,7 +615,7 @@ def brand_page():
                + "/".join(b.title() for b in C.YOUR_BRANDS) + " aren't listed.")
     if go:
         _check(nxt, progress)
-        if auto:
+        if auto and ss.get("sr_auto"):
             res = [_status(k) for k in nxt["property_key"]]
             auto["left"] -= len(nxt)
             if res and all(r == "⚠️" for r in res):  # the City's site isn't answering: don't keep hammering it

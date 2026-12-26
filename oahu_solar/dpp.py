@@ -10,6 +10,9 @@ from __future__ import annotations
 import html as _html
 import http.cookiejar
 import re
+import socket
+import threading
+import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -51,6 +54,43 @@ class DPPError(Exception):
     pass
 
 
+class DPPDown(DPPError):
+    """The City's site isn't answering at all."""
+
+
+DOWN_FOR = 300       # seconds to leave a site that didn't answer alone
+UP_FOR = 60          # seconds to trust that it answers before looking again
+_state = (False, 0.0)  # (up?, good until)
+_state_lock = threading.Lock()
+
+
+def require_up() -> None:
+    """Raise DPPDown within a few seconds when the site doesn't accept connections. A request would hang for
+    TIMEOUT on each of the site's two servers, for every address or lot. Run before every request."""
+    global _state
+    with _state_lock:  # parallel lot checks share one probe
+        up, until = _state
+        if time.monotonic() >= until:
+            up = _answers()
+            _state = (up, time.monotonic() + (UP_FOR if up else DOWN_FOR))
+    if not up:
+        raise DPPDown("the City's site isn't answering")
+
+
+def _answers() -> bool:
+    try:
+        ips = {a[4][0] for a in socket.getaddrinfo(urllib.parse.urlsplit(BASE).hostname, 443, type=socket.SOCK_STREAM)}
+    except OSError:
+        return False
+    for ip in sorted(ips):
+        try:
+            socket.create_connection((ip, 443), timeout=3).close()
+            return True
+        except OSError:
+            continue
+    return False
+
+
 @dataclass
 class DPPPermit:
     permit_type: str
@@ -75,12 +115,14 @@ def _opener():
 
 
 def _get(op, url) -> tuple[str, str]:
+    require_up()
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     with op.open(req, timeout=TIMEOUT) as r:
         return r.read().decode("utf-8", "replace"), r.geturl()
 
 
 def _post(op, url, data: dict) -> tuple[str, str]:
+    require_up()
     # POSSE expects the datachanges value un-escaped by urlencode's '+' handling: mirror the browser's escape()
     body = "&".join(f"{k}={urllib.parse.quote(str(v), safe='*@-_+./')}" for k, v in data.items()).encode()
     req = urllib.request.Request(url, data=body, headers={
@@ -325,7 +367,6 @@ FORM_TTL = 600  # seconds a copy of the search form is reused
 
 
 def _search_form(fresh: bool = False) -> dict:
-    import time
     global _FORM
     if fresh or not _FORM or time.time() - _FORM[0] > FORM_TTL:
         page, _ = _get(_opener(), SEARCH_URL)

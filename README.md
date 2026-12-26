@@ -52,6 +52,8 @@ in the app's one-day memory cache, never in a database.
   leave the box, so the routine is: copy in Terros → switch → paste on a new line → switch back.
   The newest result shows on top.
 
+  When DPP's site can't be read, the card is built from data shipped with the app instead (open-data permits plus
+  the battery permits pulled from the City's new permit system) and says so, with the dates that data runs through.
 * **Sunrun Homes**: every Oahu home whose solar permit was installed by Sunrun or Vivint (about 11,000,
   from the permit contractor field; brands set in `YOUR_BRANDS`). Search a street, neighborhood, town or
   ZIP to get the homes in house-number order. **Check batteries** reads each home's City permit

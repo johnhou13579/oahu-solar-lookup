@@ -252,11 +252,17 @@ def _check_one(addr: str, tmk: str = "", compact: bool = False, own_apps: set[st
             if not tmk:
                 tmk, _others = _dpp_tmk_for_address(a.house, a.street)
             permits_d, url = _dpp_by_tmk(tmk)
-        except Exception as e:  # network or page-layout problem: say so plainly
-            st.error(f"Couldn't read the City's site for this address ({e}).")
-            st.link_button("Open DPP property search", dpp.SEARCH_URL)
-            return
-        c = build_card(permits_d, url, own_apps)
+            c = build_card(permits_d, url, own_apps)
+        except Exception as e:  # network or page-layout problem: answer from saved data, and say so plainly
+            from . import saved
+            prop = U.matcher().match_one(addr).property
+            if not prop:
+                st.error(f"Couldn't read the City's site for this address ({e}), and the saved permit data has no "
+                         "exact match for it.")
+                st.link_button("Open DPP property search", dpp.SEARCH_URL)
+                return
+            c, url = saved.saved_card(prop), ""
+            st.caption(f"⚠️ {saved.source_note()}. Live check failed: {e}.")
         bits = c["bits"] + ([html.escape(extra)] if extra else [])
         st.markdown(f"<div class='qc-v'>{c['emoji']} {c['verdict']}</div>"
                     + _who_html(c, (a.house if a.valid else "")) 
@@ -265,6 +271,8 @@ def _check_one(addr: str, tmk: str = "", compact: bool = False, own_apps: set[st
         _actions(shown, directions or "https://www.google.com/maps/dir/?api=1&destination="
                  + urllib.parse.quote(f"{shown}, HI"), url)
         label = f"All permits on this parcel ({c['n_all']})" if c["n_all"] else "No permits listed by the City"
+        if not url:  # saved data covers this home only, not the whole parcel
+            label = f"Saved permits for this home ({c['n_all']})"
         with st.expander(label, expanded=not c["has_solar"] and not compact and bool(c["n_all"])):
             st.markdown(c["full"], unsafe_allow_html=True)
 

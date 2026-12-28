@@ -15,6 +15,7 @@ import streamlit as st
 from .. import arcadia as A
 from .. import lacounty as LA
 from .. import county_lookup as CL
+from .. import walnut_reports as WR
 from . import fieldmap as F
 from .brand import _sync, _visits_view
 
@@ -156,24 +157,62 @@ def _cityview_link(r) -> str:
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def _live_county_lookup(address: str, area: str = "rowland", source_version: int = 7):
+def _live_county_lookup(address: str, area: str = "rowland", source_version: int = 8):
     return CL.lookup(address, area)
+
+
+def _summary(result: dict) -> tuple[str, str]:
+    """The two answers at a glance. City permits we can't see make a blank 'not known', never 'no'."""
+    hidden = result['area'] == 'westcovina' and result['in_city'] is not False
+    dated = result['solar_issued']
+    if dated:
+        pv = f"Yes · {dated[:4]}" + (" (permit expired)" if result['expired_solar'] and not result['solar_completed'] else "")
+    elif result['pv_seen']:
+        pv = "Yes · year not on record"
+    else:
+        pv = "Not known" if hidden or not result['matched'] or result['warnings'] else "No permit found"
+        if pv == "No permit found" and result['area'] == 'walnut' and result['in_city'] is not False:
+            pv = "None since Mar 2016"   # where the city's reports start
+    if result['battery']:
+        battery = "Yes" + (f" · {result['battery_issued'][:4]}" if result['battery_issued'] else "")
+    elif (hidden or not result['matched'] or result['warnings']
+          or (result['area'] == 'walnut' and result['in_city'] is not False)):
+        battery = "Not known"
+    else:
+        battery = "No permit found"
+    return pv, battery
+
+
+def _walnut_record(row: dict):
+    """The permit's own line in the city's monthly report, with its neighbours."""
+    with st.expander(f"📄 {row['date']} · {row['type']} · permit {row['permit'] or 'number blank'}"):
+        st.caption(f"City of Walnut · {row['report']} · Excel row {row['row']}")
+        near = [r for r in WR.report_rows(row['report']) if abs(r['row'] - row['row']) <= 4]
+        table = pd.DataFrame([{'': '➡️' if r['row'] == row['row'] else '', 'Row': r['row'], 'Permit #': r['permit'],
+                               'CR #': r['receipt'], 'Date': r['date'], 'Permit type': r['type'],
+                               'Address': r['address'], 'Valuation': r['valuation']} for r in near])
+        st.dataframe(table, hide_index=True, use_container_width=True)
+        if row['match'] in ('spelling', 'street'):
+            st.caption(f"The report spells this address “{row['address']}”; matched to {row['county_address']}.")
 
 
 def _address_lookup(area: str = "rowland"):
     city, zipcode = CL.LOOKUP_AREAS[area]
-    result_key = f"{area}_lookup_result_v7"
+    result_key = f"{area}_lookup_result_v8"
     st.markdown(f"#### Look up a {city} address")
     if area == "walnut":
-        st.info("Walnut coverage: this lookup checks LA County records, including Walnut mailing addresses. City-issued Walnut permits may be missing; an empty result does not establish that there is no solar or battery.")
+        months = WR.load()['reports']
+        st.info(f"Checks the City of Walnut's monthly building reports ({months[0]['month']} to {months[-1]['month']}) and LA County records. The city's reports list solar permits but never say whether there's a battery.")
         st.link_button("City of Walnut Building & Safety", CL.WALNUT_BUILDING)
+    if area == "westcovina":
+        st.info("Checks LA County records, which cover West Covina addresses outside the city limits. Homes inside the city get permits from the City, which doesn't publish them, so those show as not known.")
     with st.form(f"{area}_permit_lookup"):
         address = st.text_input("Property address", placeholder=f"House number and street, {city}, CA {zipcode}")
         submitted = st.form_submit_button("Look up solar & battery permits")
     if submitted:
         st.session_state.pop(result_key, None)
         try:
-            with st.spinner("Checking LA County permit records…"):
+            with st.spinner("Checking permit records…"):
                 st.session_state[result_key] = _live_county_lookup(address, area)
         except ValueError as exc:
             st.warning(str(exc))
@@ -184,10 +223,20 @@ def _address_lookup(area: str = "rowland"):
     if not result:
         return
     st.write(f"**{result['address']}** · {result['city']}")
+    pv, battery = _summary(result)
+    a, b = st.columns(2)
+    a.metric("☀️ PV", pv)
+    b.metric("🔋 Battery", battery)
+    if area == "westcovina" and result['in_city'] is not False:
+        st.warning(("This home is inside West Covina city limits, so its permits are with the City, not the county. "
+                    if result['in_city'] else "Could not tell if this home is inside the city limits. ")
+                   + "The City doesn't publish building permits online; ask its Building Division (626-939-8425) or file a records request.")
+        st.link_button("West Covina Building Division", CL.WEST_COVINA_BUILDING)
+        st.link_button("West Covina public records request", CL.WEST_COVINA_RECORDS)
     if result["city"] != city:
         st.info(f"The parcel is listed as {result['city']}. Its city permit portal was also checked.")
     if result['address'] != result['requested_address']:
-        st.info(f"County address match: {result['address']} (you entered {result['requested_address']}). The house number and street name match; the county uses a different street suffix.")
+        st.info(f"County address match: {result['address']} (you entered {result['requested_address']}). The house number and street name match; the county writes the street suffix or N/S/E/W differently.")
     for warning in result["warnings"]:
         st.warning(warning)
     if result["apns"]:
@@ -200,6 +249,8 @@ def _address_lookup(area: str = "rowland"):
         st.warning("An issued solar permit is marked Expired. Its issue date is shown, but it does not confirm completed installation. Check the permit status and inspections below.")
     if result['battery']:
         st.success("Battery listed on a solar permit." if result['battery_same_permit'] else "Battery listed on a separate permit for this parcel.")
+    elif area == "walnut" and result['in_city'] is not False:
+        st.info("Battery: not known. The city's reports give only a permit type, never battery details, and no county record mentions one. A later electrical permit below could be a battery, but the report doesn't say.")
     else:
         st.info("Battery: not confirmed — no battery evidence found in the retrieved permit descriptions. Scanned PDFs have not been automatically read; this does not prove there is no battery.")
     if not result['matched']:
@@ -207,8 +258,16 @@ def _address_lookup(area: str = "rowland"):
     elif not result['permits']:
         st.info("Address found, but no solar or battery permits were identified in the available records.")
     if result['permits']:
-        st.dataframe(pd.DataFrame(result['permits']), hide_index=True, use_container_width=True)
+        st.dataframe(pd.DataFrame(result['permits']).drop(columns=['Direct link', 'Report', 'Report row'], errors='ignore'),
+                     hide_index=True, use_container_width=True,
+                     column_config={'Source URL': st.column_config.LinkColumn('Record', display_text='Open record')})
         st.caption("Records are joined by parcel and may include other addresses on that parcel. Excluded records are canceled, expired, or otherwise inactive and do not count toward the summary.")
+    for p in [p for p in result['permits'] if p['Source URL']]:
+        st.link_button(f"Open record · {p['Permit'] or p['Type']}", p['Source URL'])
+    if result['city_rows']:
+        st.markdown("**City of Walnut records for this address**")
+        for row in result['city_rows']:
+            _walnut_record(row)
     st.link_button("View EPIC-LA public records", EPICLA + urllib.parse.quote(result['apns'][0] if result['apns'] else result['address']))
     for apn in result['apns']:
         st.link_button(f"Historical Permit Viewer · {apn}", CL.HISTORY_VIEWER + apn)

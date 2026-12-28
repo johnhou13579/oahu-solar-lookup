@@ -46,6 +46,19 @@ create policy "app" on dpp_lookups for all to anon using (true) with check (true
 Add `SUPABASE_URL` (Project URL) and `SUPABASE_KEY` (the anon / publishable key, never the secret one) to the
 app's Secrets. Knocked marks and the battery-check results are then shared between devices.
 
+## Walnut report index
+
+The Walnut address form reads `deploy/data/walnut_reports.json.gz`: every row of the City of Walnut's monthly building
+reports (March 2016 to October 2026), plus live county records. The reports have a permit type but no description, so
+they date PV and never show a battery. Hand-typed addresses are matched to county parcels; the original spelling is
+kept. To rebuild after adding newer Excel reports to the folder:
+
+```sh
+.venv/bin/pip install -r scripts/requirements-permit-reports.txt
+.venv/bin/python -m oahu_solar.walnut_reports "/path/to/Build Reports Mar 2016 to Oct 2026"
+.venv/bin/python -m pytest tests/test_walnut_reports.py
+```
+
 ## Buena Park report index
 
 The Buena Park address form reads `deploy/data/buena_park.json.gz`. This is a snapshot of the city's monthly
